@@ -56,6 +56,10 @@ Static web tool (Spanish UI) that reshapes a 3D right arm to a client's measurem
 - «Desenrollar» resets after each cut-out; Medir keeps full precision; 2D pinch rotates like the fingers; bleed test with a negative control; 3D redraw after WebGL context loss; 4096 px export where possible (2048 on iPhone).
 - `vendor/LICENSES.md`, a `.gitignore` and a CI step that keep photos out of this public repo.
 
+## v14
+
+- After the lasso, **🖌️ Pincel** (hard pen, restores missed ink) and **🧽 Borrador suave** (feathered eraser) refine the cut-out. Pencil pressure changes size. Undo/redo (20 steps), reset mask, and a red/checkerboard mask view. Soft alpha is kept in the PNG, 3D paint, bleed and Procreate export; the ink box still uses alpha > 0.5.
+
 ## Run locally
 ```
 python3 -m http.server 8000

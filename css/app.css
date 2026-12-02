@@ -674,3 +674,30 @@ html.editing body {
   grid-area: rg;
   margin: 0;
 }
+
+/* v14: pincel y borrador suave en el panel de Recortar */
+#edRetoque {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+#edRetoque[hidden] {
+  display: none;
+}
+#edRetoque .hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+#edBrochaVal,
+#edDurezaVal {
+  font-size: 12px;
+  color: var(--mut);
+}
+#edDurezaLab[hidden] {
+  display: none;
+}
+.ed-stage canvas[data-paint] {
+  cursor: none;
+}

@@ -3,6 +3,7 @@
 // El alto que se escribe es el de la TINTA (H9): se marca con dos toques («Marcar el alto») o se detecta sola dentro
 // del lazo (caja azul, que hay que confirmar: H30). «Desenrollar» (H22) corrige la foto de un brazo curvo: el ancho sale
 // como el arco sobre la piel. «Enderezar» y «Girar 90°» (H29) dejan el brazo vertical, con el hombro arriba.
+// Tras el lazo: 🖌️ pincel (bolígrafo, recupera tinta) y 🧽 borrador suave (difumina el borde) (v14).
 import {
   averageColor,
   blurAlpha,
@@ -14,7 +15,14 @@ import {
   unrollCols,
   straightenAngle,
   rotateGeom,
-} from './foto.js?v=13';
+  fillPolygon,
+  maskBounds,
+  copyRect,
+  pasteRect,
+  strokeBrush,
+  ringFromMask,
+  sampleMask,
+} from './foto.js?v=14';
 
 const $ = id => document.getElementById(id);
 const MAX_PHOTO = 2048; // px del lado mayor (memoria en iOS)
@@ -54,6 +62,12 @@ export class FotoEditor {
     this.brazoPend = null;
     this.ejePend = null; // primer toque de «Enderezar» (hacia el hombro)
     this.inkOk = false; // «✓ La caja azul cubre todo el dibujo» (H30); se anula si cambia el lazo o el alto
+    this.paint = null; // 'pincel' | 'goma' | null (retocar la máscara tras el lazo)
+    this.mask = null; // Uint8Array w×h de la foto, 0–255
+    this._mask0 = null; // máscara del lazo, para «Restablecer máscara»
+    this.maskHist = [];
+    this.maskRedo = [];
+    this.maskVista = 'off'; // off | rojo | tablero
     this.cmPerPx = null;
     this.altoCal = null; // alto calibrado exacto (el campo muestra su redondeo a 1 mm) (H35)
     this.probe = null;
@@ -82,6 +96,7 @@ export class FotoEditor {
     const g = this.src.getContext('2d', { willReadFrequently: true });
     this.data = g.getImageData(0, 0, this.src.width, this.src.height).data;
     this.lasso = this.probe = this.sample = this.altoMark = this._stroke = this.ejePend = null;
+    this._clearMask();
     this.inkOk = false;
     this.tone = null;
     $('edUsarTono').disabled = true;
@@ -110,6 +125,7 @@ export class FotoEditor {
     this.cv.width = this.cv.height = 0;
     this.data = null;
     this.probe = null;
+    this._clearMask();
     const back =
       this.opener && this.opener.isConnected && !this.opener.closest('#editor') ? this.opener : $('fotoEditar');
     if (back && !back.hidden) back.focus();
@@ -125,6 +141,7 @@ export class FotoEditor {
     });
     this.cv.dataset.tool = t;
     this.setMarking(null);
+    if (t !== 'lazo') this.setPaint(null);
   }
   // «📏 Marcar el alto» / «↔ Desenrollar» (dentro de «Recortar») y «⟲ Enderezar» (con cualquier herramienta)
   setMarking(m) {
@@ -137,11 +154,60 @@ export class FotoEditor {
     $('edDesenrollar').setAttribute('aria-pressed', String(m === 'brazo'));
     $('edEnderezar').setAttribute('aria-pressed', String(m === 'eje'));
     $('edBrazoQuitar').hidden = !this.brazo;
+    if (m && this.paint) this.setPaint(null);
     if (m === 'eje') this._aviso(INFO.eje1);
     else if (was === 'eje') this._aviso('');
     if (m === 'alto') this._info('Toca arriba y abajo de la tinta (o traza la línea).');
     else if (m === 'brazo') this._info();
     this.draw();
+  }
+  // 🖌️ / 🧽: sólo con el lazo ya cerrado
+  setPaint(p) {
+    const next = this.paint === p ? null : p;
+    if (next && !(this.lasso && this.lasso.closed && this.mask)) return;
+    this.paint = next;
+    if (next && this.marking && this.marking !== 'eje') this.setMarking(null);
+    const pin = $('edPincel'),
+      gom = $('edGoma');
+    if (pin) pin.setAttribute('aria-pressed', String(this.paint === 'pincel'));
+    if (gom) gom.setAttribute('aria-pressed', String(this.paint === 'goma'));
+    const dur = $('edDurezaLab');
+    if (dur) dur.hidden = this.paint !== 'goma';
+    if (this.paint) this.cv.dataset.paint = this.paint;
+    else delete this.cv.dataset.paint;
+    this._info();
+    this.draw();
+  }
+  _clearMask() {
+    this.mask = this._mask0 = this._strokeBefore = this._mc = this._cursor = null;
+    this.maskHist = [];
+    this.maskRedo = [];
+    this.paint = null;
+    this._maskBtns();
+  }
+  _maskBtns() {
+    const has = !!(this.lasso && this.lasso.closed && this.mask),
+      ret = $('edRetoque');
+    if (ret) ret.hidden = !has;
+    const un = $('edDeshacer'),
+      re = $('edRehacer');
+    if (un) un.disabled = !this.maskHist.length;
+    if (re) re.disabled = !this.maskRedo.length;
+    const pin = $('edPincel'),
+      gom = $('edGoma');
+    if (pin) pin.setAttribute('aria-pressed', String(this.paint === 'pincel'));
+    if (gom) gom.setAttribute('aria-pressed', String(this.paint === 'goma'));
+    if (this.paint) this.cv.dataset.paint = this.paint;
+    else delete this.cv.dataset.paint;
+  }
+  _sizeLabel() {
+    const el = $('edBrochaVal');
+    if (!el) return;
+    const d = +$('edBrocha').value;
+    if (this.cmPerPx) {
+      const mm = d * this.cmPerPx * 10;
+      el.textContent = mm >= 10 ? `${fmt1(mm / 10)} cm` : `${fmt1(mm)} mm`;
+    } else el.textContent = `${d} px`;
   }
   // texto del editor que no depende de la herramienta (enderezar, recorte añadido); se anuncia (aria-live)
   _aviso(t) {
@@ -197,10 +263,11 @@ export class FotoEditor {
     g.setTransform(d * this.v.s, 0, 0, d * this.v.s, d * this.v.tx, d * this.v.ty);
     g.imageSmoothingQuality = 'high';
     g.drawImage(this.src, 0, 0);
+    this._drawMask(g, d);
     g.setTransform(d, 0, 0, d, 0, 0);
     const lw = 2;
     this._drawBrazo(g);
-    if (this.lasso && this.lasso.pts.length > 1) {
+    if (this.lasso && this.lasso.pts.length > 1 && !this.paint) {
       g.beginPath();
       this.lasso.pts.forEach(([x, y], i) => g[i ? 'lineTo' : 'moveTo'](...this.toView(x, y)));
       if (this.lasso.closed) {
@@ -241,6 +308,61 @@ export class FotoEditor {
       g.stroke();
     }
     if (this.probe) this._loupe(g);
+    this._drawCursor(g);
+  }
+  // capa roja o tablero: lo que se queda del recorte (máscara)
+  _drawMask(g, d) {
+    if (!this.mask || this.maskVista === 'off' || !this.src) return;
+    const W = this.src.width,
+      H = this.src.height;
+    if (!this._mc || this._mc.width !== W || this._mc.height !== H || this._mcVista !== this.maskVista) {
+      this._mc = document.createElement('canvas');
+      this._mc.width = W;
+      this._mc.height = H;
+      this._mcVista = this.maskVista;
+      this._maskDirty = true;
+    }
+    if (this._maskDirty) {
+      const id = this._mc.getContext('2d').createImageData(W, H),
+        px = id.data,
+        tablero = this.maskVista === 'tablero';
+      for (let i = 0; i < this.mask.length; i++) {
+        const a = this.mask[i],
+          o = 4 * i;
+        if (tablero) {
+          const x = i % W,
+            y = (i - x) / W,
+            light = ((x >> 3) + (y >> 3)) & 1;
+          // tablero donde se recorta (alfa 0) o se ve a través del borde suave
+          const b = light ? 220 : 160,
+            k = 1 - a / 255;
+          px[o] = px[o + 1] = px[o + 2] = b;
+          px[o + 3] = Math.round(200 * k);
+        } else {
+          px[o] = 255;
+          px[o + 1] = 32;
+          px[o + 2] = 48;
+          px[o + 3] = Math.round(a * 0.45);
+        }
+      }
+      this._mc.getContext('2d').putImageData(id, 0, 0);
+      this._maskDirty = false;
+    }
+    g.setTransform(d * this.v.s, 0, 0, d * this.v.s, d * this.v.tx, d * this.v.ty);
+    g.drawImage(this._mc, 0, 0);
+  }
+  _drawCursor(g) {
+    if (!this.paint || !this._cursor) return;
+    const r = (+$('edBrocha').value / 2) * this.v.s,
+      [x, y] = this.toView(...this._cursor);
+    g.beginPath();
+    g.arc(x, y, Math.max(2, r), 0, Math.PI * 2);
+    g.lineWidth = 3;
+    g.strokeStyle = 'rgba(0,0,0,.7)';
+    g.stroke();
+    g.lineWidth = 1.5;
+    g.strokeStyle = this.paint === 'goma' ? '#fff' : '#ffd400';
+    g.stroke();
   }
   // línea amarilla de «Medir» o del alto marcado (con rayas horizontales: lo que cuenta es la altura)
   _drawLine(g, p, q, ticks) {
@@ -370,6 +492,7 @@ export class FotoEditor {
     const calibrada = !!this.cmPerPx;
     this.lasso = this.line = this.altoMark = this._prevMark = this._prevLine = this.probe = null;
     this.brazo = this.brazoPend = this.ejePend = null;
+    this._clearMask();
     this.inkOk = false;
     this._resetCalib();
     if (calibrada) $('edAlto').value = ''; // era el alto calculado con la calibración
@@ -416,11 +539,25 @@ export class FotoEditor {
     const ys = L.pts.map(p => p[1]);
     L.y0 = Math.min(...ys);
     L.hSrc = Math.max(...ys) - L.y0; // alto del trazo en px de la foto
+    this._initMask();
     L.ink = this._detectInk();
     this.inkOk = false; // caja nueva: hay que volver a confirmarla
     this._altoFromCalib();
     this._refreshCut();
     this._info();
+  }
+  _initMask() {
+    const W = this.src.width,
+      H = this.src.height;
+    this.mask = fillPolygon(this.lasso.pts, W, H);
+    // las esquinas transparentes de una foto girada no cuentan
+    for (let i = 0; i < this.mask.length; i++) if (this.data[4 * i + 3] < 128) this.mask[i] = 0;
+    this._mask0 = this.mask.slice();
+    this.maskHist = [];
+    this.maskRedo = [];
+    this._maskDirty = true;
+    this._maskBtns();
+    this._sizeLabel();
   }
   /**
    * Caja de la tinta dentro del lazo (px de la foto) o null. El tono de la piel se mide justo por fuera del lazo
@@ -428,54 +565,33 @@ export class FotoEditor {
    * si no hay, el del cuentagotas o el borde interior.
    */
   _detectInk() {
-    const pts = this.lasso.pts,
-      W = this.src.width,
+    const W = this.src.width,
       H = this.src.height,
-      M = RING + 2;
-    const x0 = Math.max(0, Math.floor(Math.min(...pts.map(p => p[0]))) - M),
-      y0 = Math.max(0, Math.floor(Math.min(...pts.map(p => p[1]))) - M),
-      x1 = Math.min(W, Math.ceil(Math.max(...pts.map(p => p[0]))) + M),
-      y1 = Math.min(H, Math.ceil(Math.max(...pts.map(p => p[1]))) + M),
+      M = RING + 2,
+      HARD = 128; // la caja de tinta se mide sobre la máscara dura (alfa > 0,5), no sobre el borde suave
+    const full = this.mask || (this.lasso && fillPolygon(this.lasso.pts, W, H));
+    if (!full) return null;
+    const box = maskBounds(full, W, H, HARD);
+    if (!box) return null;
+    const x0 = Math.max(0, box.x0 - M),
+      y0 = Math.max(0, box.y0 - M),
+      x1 = Math.min(W, box.x1 + M),
+      y1 = Math.min(H, box.y1 + M),
       w = x1 - x0,
       h = y1 - y0;
     if (w < 3 || h < 3) return null;
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    const g = c.getContext('2d', { willReadFrequently: true });
-    const path = () => {
-      g.beginPath();
-      pts.forEach(([x, y], i) => g[i ? 'lineTo' : 'moveTo'](x - x0, y - y0));
-      g.closePath();
-    };
-    const alphaOf = () => {
-      const d = g.getImageData(0, 0, w, h).data,
-        a = new Uint8ClampedArray(w * h);
-      for (let i = 0; i < a.length; i++) a[i] = d[4 * i + 3];
-      return a;
-    };
-    // anillo por fuera del lazo = trazo grueso menos el interior
-    g.lineWidth = 2 * RING;
-    g.lineJoin = 'round';
-    g.strokeStyle = g.fillStyle = '#000';
-    path();
-    g.stroke();
-    g.globalCompositeOperation = 'destination-out';
-    path();
-    g.fill();
-    g.globalCompositeOperation = 'source-over';
-    const ring = alphaOf();
-    g.clearRect(0, 0, w, h);
-    path();
-    g.fill();
-    const mask = alphaOf();
-    c.width = c.height = 0;
-    const rgba = new Uint8ClampedArray(4 * w * h);
+    const mask = new Uint8ClampedArray(w * h),
+      rgba = new Uint8ClampedArray(4 * w * h);
     for (let y = 0; y < h; y++) {
       const o = 4 * (y0 + y) * W;
       rgba.set(this.data.subarray(o + 4 * x0, o + 4 * x1), 4 * y * w);
+      for (let x = 0; x < w; x++) {
+        const a = full[(y0 + y) * W + (x0 + x)];
+        // inkRows: dentro = alfa ≥ 128 (el borde suave no ensancha la caja)
+        mask[y * w + x] = a >= HARD ? 255 : 0;
+      }
     }
-    // las esquinas de una foto girada son transparentes: ni piel ni tinta
+    const ring = ringFromMask(mask, w, h, RING);
     for (let i = 0; i < w * h; i++)
       if (rgba[4 * i + 3] < 128) {
         ring[i] = 0;
@@ -541,6 +657,10 @@ export class FotoEditor {
     const r = this.refH(),
       L = this.lasso && this.lasso.closed ? this.lasso : null,
       out = [];
+    if (this.paint === 'pincel')
+      out.push('Pincel: trazo firme, como un bolígrafo. Recupera trozos del tatuaje que el lazo dejó fuera.');
+    else if (this.paint === 'goma')
+      out.push('Borrador suave: difumina o quita el borde. Encaja un tatuaje viejo sin un corte duro.');
     if (this.marking === 'brazo') out.push(this.brazoPend ? INFO.brazo2 : INFO.brazo1);
     if (r && r.por === 'marca') out.push('Alto marcado a mano (líneas amarillas).');
     else if (r && r.por === 'tinta') out.push(L.ink.dudoso ? INFO.dudoso : INFO.tinta);
@@ -568,6 +688,8 @@ export class FotoEditor {
     $('edRecortar').disabled = !(closed && alto > 0.5 && alto < 80 && this._cajaOk());
     b.hidden = !closed || !r || r.por === 'marca';
     b.setAttribute('aria-pressed', String(this.inkOk));
+    this._maskBtns();
+    this._sizeLabel();
   }
   _altoFromCalib() {
     const r = this.refH();
@@ -630,7 +752,10 @@ export class FotoEditor {
     if (this.lasso && !this.lasso.closed) this.lasso = null;
     if (this._stroke === 'medir') this.line = this._prevLine || null;
     if (this._stroke === 'alto') this.altoMark = this._prevMark || null;
+    if (this._stroke === 'pinta' && this._strokeBefore && this.mask) this.mask.set(this._strokeBefore);
+    this._strokeBefore = null;
     this._stroke = null;
+    this._maskDirty = true;
   }
   /**
    * Recorte del lazo → canvas con transparencia (borde suave); desenrollado si se marcaron los bordes del brazo.
@@ -642,12 +767,13 @@ export class FotoEditor {
     const pts = this.lasso.pts,
       W = this.src.width,
       H = this.src.height,
-      f = Math.max(0, feather);
-    // lo que tiene píxeles: el lazo con el borde suave, dentro de la foto
-    const x0 = Math.max(0, Math.floor(Math.min(...pts.map(p => p[0])) - f)),
-      y0 = Math.max(0, Math.floor(Math.min(...pts.map(p => p[1])) - f)),
-      x1 = Math.min(W, Math.ceil(Math.max(...pts.map(p => p[0])) + f)),
-      y1 = Math.min(H, Math.ceil(Math.max(...pts.map(p => p[1])) + f));
+      f = Math.max(0, feather),
+      mb = this.mask ? maskBounds(this.mask, W, H, 1) : null;
+    // lo que tiene píxeles: la máscara (lazo + pincel − borrador) con el borde suave, dentro de la foto
+    const x0 = Math.max(0, Math.floor((mb ? mb.x0 : Math.min(...pts.map(p => p[0]))) - f)),
+      y0 = Math.max(0, Math.floor((mb ? mb.y0 : Math.min(...pts.map(p => p[1]))) - f)),
+      x1 = Math.min(W, Math.ceil((mb ? mb.x1 : Math.max(...pts.map(p => p[0]))) + f)),
+      y1 = Math.min(H, Math.ceil((mb ? mb.y1 : Math.max(...pts.map(p => p[1]))) + f));
     const ref = this.refBox(),
       cx = (ref.left + ref.right) / 2,
       cy = (ref.top + ref.bottom) / 2,
@@ -684,23 +810,34 @@ export class FotoEditor {
         g.drawImage(this.src, sx, y0, 1, y1 - y0, X, yOf(y0), 1, (y1 - y0) * k);
       }
     } else g.drawImage(this.src, x0, y0, x1 - x0, y1 - y0, xOf(x0), yOf(y0), (x1 - x0) * k, (y1 - y0) * k);
-    const m = document.createElement('canvas');
-    m.width = cw;
-    m.height = ch;
-    const mg = m.getContext('2d', { willReadFrequently: true });
-    mg.fillStyle = '#000';
-    mg.beginPath();
-    pts.forEach(([x, y], i) => mg[i ? 'lineTo' : 'moveTo'](xOf(x), yOf(y)));
-    mg.closePath();
-    mg.fill();
-    const md = mg.getImageData(0, 0, cw, ch).data,
-      a = new Uint8ClampedArray(cw * ch);
-    for (let i = 0; i < a.length; i++) a[i] = md[4 * i + 3];
+    const a = new Uint8ClampedArray(cw * ch);
+    if (this.mask) {
+      const invX = cols ? X => cols.sx[X] : X => X / k + X0;
+      for (let Y = 0; Y < ch; Y++) {
+        const sy = Y / k + Y0;
+        for (let X = 0; X < cw; X++) {
+          const sx = invX(X);
+          a[Y * cw + X] = Number.isFinite(sx) ? Math.round(sampleMask(this.mask, W, H, sx, sy)) : 0;
+        }
+      }
+    } else {
+      const m = document.createElement('canvas');
+      m.width = cw;
+      m.height = ch;
+      const mg = m.getContext('2d', { willReadFrequently: true });
+      mg.fillStyle = '#000';
+      mg.beginPath();
+      pts.forEach(([x, y], i) => mg[i ? 'lineTo' : 'moveTo'](xOf(x), yOf(y)));
+      mg.closePath();
+      mg.fill();
+      const md = mg.getImageData(0, 0, cw, ch).data;
+      for (let i = 0; i < a.length; i++) a[i] = md[4 * i + 3];
+      m.width = m.height = 0;
+    }
     const soft = blurAlpha(a, cw, ch, f * k);
     const id = g.getImageData(0, 0, cw, ch);
     for (let i = 0; i < a.length; i++) id.data[4 * i + 3] = (id.data[4 * i + 3] * soft[i]) / 255;
     g.putImageData(id, 0, 0);
-    m.width = m.height = 0;
     // el alto en cm se aplica a la tinta (o a lo marcado), no al lienzo con el hueco del lazo y el borde suave (H9)
     const r = this.refH();
     return {
@@ -709,6 +846,122 @@ export class FotoEditor {
       por: r ? r.por : 'trazo',
       inkBox: { x0: xOf(ref.left), y0: yOf(ref.top), x1: xOf(ref.right), y1: yOf(ref.bottom) },
     };
+  }
+  // ---------- pincel / borrador (v14) ----------
+  _press(e) {
+    return e && e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 1;
+  }
+  _brushR(e) {
+    return (+$('edBrocha').value / 2) * (0.4 + 0.6 * this._press(e));
+  }
+  _paintAt(x0, y0, x1, y1, e) {
+    const W = this.src.width,
+      H = this.src.height,
+      erase = this.paint === 'goma',
+      hard = erase ? +$('edDureza').value / 100 : 1,
+      d = strokeBrush(this.mask, W, H, x0, y0, x1, y1, this._brushR(e), hard, erase, 1);
+    const b = this._paintDirty;
+    if (d.x0 < b.x0) b.x0 = d.x0;
+    if (d.y0 < b.y0) b.y0 = d.y0;
+    if (d.x1 > b.x1) b.x1 = d.x1;
+    if (d.y1 > b.y1) b.y1 = d.y1;
+    this._maskDirty = true;
+  }
+  _paintDown(ix, iy, e) {
+    this._stroke = 'pinta';
+    this._strokeBefore = this.mask.slice();
+    this._paintDirty = { x0: this.src.width, y0: this.src.height, x1: 0, y1: 0 };
+    this._paintPt = [ix, iy];
+    this._paintAt(ix, iy, ix, iy, e);
+  }
+  _paintMove(ix, iy, e) {
+    const p = this._paintPt;
+    if (!p) return;
+    this._paintAt(p[0], p[1], ix, iy, e);
+    this._paintPt = [ix, iy];
+  }
+  _paintUp() {
+    if (this._stroke !== 'pinta') return;
+    this._stroke = null;
+    const b = this._paintDirty,
+      before = this._strokeBefore;
+    this._strokeBefore = this._paintPt = null;
+    if (!before || b.x1 <= b.x0) return;
+    this.maskHist.push(copyRect(before, this.src.width, b.x0, b.y0, b.x1, b.y1));
+    if (this.maskHist.length > 20) this.maskHist.shift();
+    this.maskRedo = [];
+    this._afterMaskEdit();
+  }
+  undoMask() {
+    const r = this.maskHist.pop();
+    if (!r || !this.mask) return false;
+    this.maskRedo.push(copyRect(this.mask, this.src.width, r.x0, r.y0, r.x1, r.y1));
+    pasteRect(this.mask, this.src.width, r);
+    this._afterMaskEdit();
+    return true;
+  }
+  redoMask() {
+    const r = this.maskRedo.pop();
+    if (!r || !this.mask) return false;
+    this.maskHist.push(copyRect(this.mask, this.src.width, r.x0, r.y0, r.x1, r.y1));
+    pasteRect(this.mask, this.src.width, r);
+    this._afterMaskEdit();
+    return true;
+  }
+  resetMask() {
+    if (!this.mask || !this._mask0) return false;
+    const W = this.src.width,
+      H = this.src.height,
+      box = maskBounds(this.mask, W, H, 1),
+      box0 = maskBounds(this._mask0, W, H, 1);
+    if (!box && !box0) return false;
+    const x0 = Math.min(box ? box.x0 : W, box0 ? box0.x0 : W),
+      y0 = Math.min(box ? box.y0 : H, box0 ? box0.y0 : H),
+      x1 = Math.max(box ? box.x1 : 0, box0 ? box0.x1 : 0),
+      y1 = Math.max(box ? box.y1 : 0, box0 ? box0.y1 : 0);
+    this.maskHist.push(copyRect(this.mask, W, x0, y0, x1, y1));
+    if (this.maskHist.length > 20) this.maskHist.shift();
+    this.maskRedo = [];
+    this.mask.set(this._mask0);
+    this._afterMaskEdit();
+    return true;
+  }
+  // para las pruebas: un trazo sintético (sin evento de puntero)
+  paintStroke(x0, y0, x1, y1, { r = 12, hardness = 1, erase = false } = {}) {
+    if (!this.mask) return null;
+    this._strokeBefore = this.mask.slice();
+    this._paintDirty = { x0: this.src.width, y0: this.src.height, x1: 0, y1: 0 };
+    const d = strokeBrush(this.mask, this.src.width, this.src.height, x0, y0, x1, y1, r, hardness, erase, 1);
+    this._paintDirty = d;
+    this._maskDirty = true;
+    this._stroke = 'pinta';
+    this._paintUp();
+    return d;
+  }
+  _afterMaskEdit() {
+    this._maskDirty = true;
+    if (this.lasso && this.lasso.closed) {
+      const prev = this.lasso.ink,
+        ink = this._detectInk();
+      this.lasso.ink = ink;
+      const b = maskBounds(this.mask, this.src.width, this.src.height, 128);
+      if (b) {
+        this.lasso.y0 = b.y0;
+        this.lasso.hSrc = b.y1 - b.y0;
+      }
+      const changed =
+        !prev ||
+        !ink ||
+        prev.top !== ink.top ||
+        prev.bottom !== ink.bottom ||
+        prev.left !== ink.left ||
+        prev.right !== ink.right;
+      if (changed) this.inkOk = false;
+    }
+    this._altoFromCalib();
+    this._refreshCut();
+    this._info();
+    this.draw();
   }
   // ---------- eventos ----------
   _wire() {
@@ -765,7 +1018,9 @@ export class FotoEditor {
       else if (this.tool === 'gotas') this.sampleAt(ix, iy);
       else if (this.tool === 'lazo' && this.marking === 'alto') this._markDown([ix, iy]);
       else if (this.tool === 'lazo' && this.marking === 'brazo') this._brazoAt = [ix, iy];
+      else if (this.tool === 'lazo' && this.paint) this._paintDown(ix, iy, e);
       else if (this.tool === 'lazo') {
+        this._clearMask();
         this.lasso = { pts: [[ix, iy]], closed: false };
         this.inkOk = false;
         $('edRecortar').disabled = true;
@@ -781,7 +1036,13 @@ export class FotoEditor {
       this.draw();
     });
     cv.addEventListener('pointermove', e => {
-      if (!P.has(e.pointerId)) return;
+      if (!P.has(e.pointerId)) {
+        if (this.paint && !P.size) {
+          this._cursor = this.toImg(...xy(e));
+          this.draw();
+        }
+        return;
+      }
       const prev = P.get(e.pointerId),
         cur = xy(e);
       P.set(e.pointerId, cur);
@@ -813,7 +1074,10 @@ export class FotoEditor {
       else if (this.tool === 'lazo' && this.marking === 'alto') {
         if (this.altoMark && !this.altoMark.pending) this.altoMark.b = [ix, iy];
       } else if (this.tool === 'lazo' && this.marking === 'brazo') this._brazoAt = [ix, iy];
-      else if (this.tool === 'lazo' && this.lasso && !this.lasso.closed) {
+      else if (this.tool === 'lazo' && this.paint) {
+        this._cursor = [ix, iy];
+        this._paintMove(ix, iy, e);
+      } else if (this.tool === 'lazo' && this.lasso && !this.lasso.closed) {
         const q = this.lasso.pts[this.lasso.pts.length - 1];
         if (Math.hypot(ix - q[0], iy - q[1]) * this.v.s > 2) this.lasso.pts.push([ix, iy]);
       } else if (this.tool === 'medir' && this.line) this.line[1] = [ix, iy];
@@ -830,6 +1094,7 @@ export class FotoEditor {
           if (this._ejeAt) this._ejeUp(this._ejeAt);
         } else if (this.tool === 'lazo' && this.marking === 'alto') this._markUp();
         else if (this.tool === 'lazo' && this.marking === 'brazo' && this._brazoAt) this._brazoUp(this._brazoAt);
+        else if (this.tool === 'lazo' && this.paint) this._paintUp();
         else if (this.tool === 'lazo') this._lassoDone();
         else if (this.tool === 'medir') {
           this._stroke = null;
@@ -845,6 +1110,12 @@ export class FotoEditor {
       this.draw();
     };
     cv.addEventListener('pointerup', up);
+    cv.addEventListener('pointerleave', () => {
+      if (!P.size) {
+        this._cursor = null;
+        if (this.paint) this.draw();
+      }
+    });
     // gesto cancelado por el sistema (p. ej. pasada desde el borde en iOS): el trazo a medias no vale
     cv.addEventListener('pointercancel', e => {
       this._abortStroke();
@@ -906,11 +1177,30 @@ export class FotoEditor {
     };
     $('edBorrar').onclick = () => {
       this.lasso = this.altoMark = null;
+      this.setPaint(null);
+      this._clearMask();
       this.inkOk = false;
       this._refreshCut();
       this._info();
       this.draw();
     };
+    $('edPincel').onclick = () => this.setPaint('pincel');
+    $('edGoma').onclick = () => this.setPaint('goma');
+    $('edDeshacer').onclick = () => this.undoMask();
+    $('edRehacer').onclick = () => this.redoMask();
+    $('edMaskReset').onclick = () => this.resetMask();
+    $('edBrocha').addEventListener('input', () => {
+      this._sizeLabel();
+      this.draw();
+    });
+    $('edDureza').addEventListener('input', () => {
+      $('edDurezaVal').textContent = `${$('edDureza').value} %`;
+    });
+    $('edMaskVista').addEventListener('change', () => {
+      this.maskVista = $('edMaskVista').value;
+      this._maskDirty = true;
+      this.draw();
+    });
     $('edRecortar').onclick = () => {
       const alto = this._alto();
       if (!(this.lasso && this.lasso.closed && alto > 0 && this._cajaOk())) return;
@@ -919,6 +1209,8 @@ export class FotoEditor {
       const dc = this.onCut({ canvas, traceH, inkBox, name: $('edNombre').value.trim(), alto });
       const ancho = ((inkBox.x1 - inkBox.x0) / (inkBox.y1 - inkBox.y0)) * alto;
       this.lasso = this.altoMark = null;
+      this.setPaint(null);
+      this._clearMask();
       this.inkOk = false;
       this.brazo = this.brazoPend = null; // el desenrollado es de ESTE tatuaje (H33)
       $('edNombre').value = '';
@@ -932,7 +1224,16 @@ export class FotoEditor {
       this.draw();
     };
     document.addEventListener('keydown', e => {
-      if (e.key === 'Escape' && this.isOpen) this.close();
+      if (!this.isOpen) return;
+      if (e.key === 'Escape') this.close();
+      const z = (e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z');
+      if (z && e.shiftKey) {
+        e.preventDefault();
+        this.redoMask();
+      } else if (z) {
+        e.preventDefault();
+        this.undoMask();
+      }
     });
   }
 }

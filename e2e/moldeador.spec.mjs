@@ -10,7 +10,7 @@ test.beforeAll(async () => {
   S = await sitio();
 });
 test.afterAll(async () => {
-  await S.cerrar();
+  if (S) await S.cerrar();
 });
 
 // Lee el USDZ (ZIP sin compresión): primer archivo = .usda
@@ -796,8 +796,67 @@ test('foto JPEG con EXIF «girada 90°» (Orientation = 6): el editor la ve dere
   expect(errs).toEqual([]);
 });
 
+test('pincel y borrador suave (v14): retocan la máscara, el borde tiene alfa intermedio, deshacer funciona, 8 × 10 no se estropea', async ({
+  page,
+}) => {
+  const errs = vigilarErrores(page);
+  await abrirFoto(page, '?debug');
+  await page.click('#edTools button[data-t="lazo"]');
+  await trazar(page, LAZO_HOLGADO);
+  await page.fill('#edAlto', '10');
+  await page.click('#edCajaOk');
+  await expect(page.locator('#edRetoque')).toBeVisible();
+  await page.selectOption('#edMaskVista', 'rojo');
+  // borde suave a 0: el alfa intermedio tiene que venir del borrador, no del deslizador
+  await page.locator('#edBorde').evaluate(el => {
+    el.value = '0';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  // borra con un sello suave en la piel del margen izquierdo del lazo (fuera de la tinta 200–400)
+  const before = await page.evaluate(() => window.__editor.mask[375 * window.__editor.src.width + 185]);
+  expect(before).toBe(255); // el lazo holgado cubre x = 185
+  await page.evaluate(() => window.__editor.paintStroke(185, 375, 185, 375, { r: 14, hardness: 0, erase: true }));
+  const erased = await page.evaluate(() => {
+    const e = window.__editor,
+      w = e.src.width,
+      mid = [];
+    for (let y = 360; y <= 390; y++)
+      for (let x = 170; x <= 200; x++) {
+        const v = e.mask[y * w + x];
+        if (v > 0 && v < 255) mid.push(v);
+      }
+    return { mid: mid.length, at: e.mask[375 * w + 185] };
+  });
+  expect(erased.mid).toBeGreaterThan(20);
+  expect(erased.at).toBeLessThan(20);
+  // deshacer restaura
+  expect(await page.evaluate(() => window.__editor.undoMask())).toBe(true);
+  const back = await page.evaluate(() => window.__editor.mask[375 * window.__editor.src.width + 185]);
+  expect(back).toBe(255);
+  expect(await page.evaluate(() => window.__editor.redoMask())).toBe(true);
+  // pincel duro: recupera un trozo (vuelve a 255)
+  await page.evaluate(() => window.__editor.paintStroke(185, 375, 185, 375, { r: 16, hardness: 1, erase: false }));
+  const painted = await page.evaluate(() => window.__editor.mask[375 * window.__editor.src.width + 185]);
+  expect(painted).toBe(255);
+  // otra pasada de borrador suave para el PNG, y se añade el recorte
+  await page.evaluate(() => window.__editor.paintStroke(185, 375, 185, 375, { r: 14, hardness: 0, erase: true }));
+  await expect(page.locator('#edRecortar')).toBeEnabled();
+  await page.click('#edRecortar');
+  await page.click('#edListo');
+  await page.fill('#decals .dd', '38');
+  await page.locator('#decals .dd').press('Enter');
+  await page.waitForTimeout(600);
+  await comprobarMedidas(page, 'recortado con borrador suave (margen)');
+  const alfa = await page.evaluate(() => window.__recorteAlfa(0));
+  console.log(`e2e máscara: ${alfa.mid} intermedios, ${alfa.solid} sólidos de ${alfa.w}×${alfa.h}`);
+  expect(alfa.mid).toBeGreaterThan(30);
+  expect(alfa.solid).toBeGreaterThan(100);
+  expect(errs).toEqual([]);
+});
+
+const { defaultBrowserType, ...iphone } = devices['iPhone 15']; // eslint-disable-line no-unused-vars
 test.describe('iPhone', () => {
-  const { defaultBrowserType, ...iphone } = devices['iPhone 15']; // eslint-disable-line no-unused-vars
   test.use(iphone);
   test.skip(({ browserName }) => browserName !== 'webkit', 'emulación de iPhone sólo en WebKit');
   test('un dedo hace scroll; aviso «Usa dos dedos para girar»', async ({ page }) => {

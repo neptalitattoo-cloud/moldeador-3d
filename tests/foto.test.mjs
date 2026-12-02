@@ -750,3 +750,73 @@ test('tiempo: decalTriangles < 60 ms (mediana de 7, tras calentar)', () => {
   console.log(`# tiempo: decalTriangles ${ms[3].toFixed(1)} ms, decalCoords ${tc.toFixed(1)} ms`);
   assert.ok(ms[3] < 60, `decalTriangles ${ms[3].toFixed(1)} ms`);
 });
+
+// ---------- v14: pincel (bolígrafo) y borrador suave ----------
+test('máscara: fillPolygon rellena un rectángulo y maskBounds lo encuadra', () => {
+  const w = 40,
+    h = 30,
+    a = FO.fillPolygon(
+      [
+        [10, 5],
+        [30, 5],
+        [30, 20],
+        [10, 20],
+      ],
+      w,
+      h,
+    );
+  assert.equal(a[8 * w + 10], 255);
+  assert.equal(a[8 * w + 9], 0);
+  assert.equal(a[4 * w + 15], 0);
+  const b = FO.maskBounds(a, w, h, 1);
+  assert.deepEqual(b, { x0: 10, y0: 5, x1: 30, y1: 20 });
+});
+
+test('pincel duro: pinta 255 dentro del radio y 0 fuera; un trazo no deja huecos', () => {
+  const w = 80,
+    h = 40,
+    m = new Uint8Array(w * h);
+  FO.stampBrush(m, w, h, 20, 20, 8, 1, false, 1);
+  assert.equal(m[20 * w + 20], 255);
+  assert.equal(m[20 * w + 20 + 8], 0); // justo fuera (centro 20.0, píxel 28 es d=8.5)
+  // el píxel cuyo centro está a ≤ 8 del sello queda pintado
+  assert.ok(m[20 * w + 26] === 255, `a 6,5 px: ${m[20 * w + 26]}`);
+  assert.equal(m[20 * w + 29], 0);
+  FO.strokeBrush(m, w, h, 20, 20, 60, 20, 5, 1, false, 1);
+  // todos los píxeles del eje del trazo están llenos
+  for (let x = 20; x <= 60; x++) assert.equal(m[20 * w + x], 255, `x=${x}`);
+});
+
+test('borrador suave: deja alfa intermedio en el borde y deshacer restaura el rectángulo', () => {
+  const w = 60,
+    h = 40,
+    m = new Uint8Array(w * h).fill(255);
+  const dirty = FO.stampBrush(m, w, h, 30, 20, 10, 0, true, 1); // hardness 0: caída suave
+  const mid = [];
+  for (let y = dirty.y0; y < dirty.y1; y++)
+    for (let x = dirty.x0; x < dirty.x1; x++) {
+      const v = m[y * w + x];
+      if (v > 0 && v < 255) mid.push(v);
+    }
+  assert.ok(mid.length >= 20, `intermedios: ${mid.length}`);
+  assert.ok(m[20 * w + 30] < 10, `centro casi transparente: ${m[20 * w + 30]}`);
+  // deshacer: copyRect / pasteRect
+  const full = new Uint8Array(w * h).fill(255);
+  const snap = FO.copyRect(full, w, dirty.x0, dirty.y0, dirty.x1, dirty.y1);
+  FO.pasteRect(m, w, snap);
+  assert.equal(m[20 * w + 30], 255);
+  assert.equal(m[20 * w + 0], 255);
+});
+
+test('la caja de tinta (alfa > 0,5) no se ensancha con un borde suave de 40–127', () => {
+  const w = 40,
+    h = 40,
+    m = new Uint8Array(w * h);
+  for (let y = 10; y < 30; y++) for (let x = 10; x < 30; x++) m[y * w + x] = 255;
+  // halo suave alrededor (no debe contar: < 128)
+  for (let y = 8; y < 32; y++) for (let x = 8; x < 32; x++) if (m[y * w + x] === 0) m[y * w + x] = 80;
+  const hard = FO.maskBounds(m, w, h, 128),
+    all = FO.maskBounds(m, w, h, 1);
+  assert.deepEqual(hard, { x0: 10, y0: 10, x1: 30, y1: 30 });
+  assert.deepEqual(all, { x0: 8, y0: 8, x1: 32, y1: 32 });
+});

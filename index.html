@@ -2,15 +2,15 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-eZa2+osHlCnzOd4IZRfEDF8hmN9p4A5ZnYqGQCjrxo4='; worker-src 'self'; img-src 'self' blob: data:; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-6btb7+lqaqlIQkYa5sOsBjnj+D9JmjkpZZkalw1Wp3w='; worker-src 'self'; img-src 'self' blob: data:; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#1d1b1a">
 <title>Moldeador 3D · medidas del cliente</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="css/app.css?v=13">
-<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js?v=13","three/addons/OrbitControls.js":"./vendor/OrbitControls.js?v=13"}}</script>
+<link rel="stylesheet" href="css/app.css?v=14">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js?v=14","three/addons/OrbitControls.js":"./vendor/OrbitControls.js?v=14"}}</script>
 </head>
 <body>
 <header>
@@ -41,7 +41,7 @@
         <label>10. Contorno nudillos<input type="text" inputmode="decimal" autocomplete="off" id="c_nudillos" placeholder="auto"><small class="help" data-for="c_nudillos"></small></label></div>
         <p class="hint">Si lo dejas vacío: largo = 0,79 × antebrazo y contorno de nudillos ≈ 1,04 × muñeca. El 10 es un contorno: la cinta rodea la mano por los nudillos (sin el pulgar), igual que el anillo amarillo del 3D.</p></fieldset>
       <fieldset id="fotoSet"><legend>Foto del brazo <small>(tono de piel y tatuajes)</small></legend>
-        <p class="hint">Haz la foto con el brazo recto y vertical, el hombro arriba, y con buena luz (o elige una de la galería). Si salió torcida, usa ⟲ Enderezar. En el editor: 💧 toca la piel para tomar el tono, ✂️ rodea cada tatuaje con el dedo para recortarlo y luego colócalo aquí abajo.</p>
+        <p class="hint">Haz la foto con el brazo recto y vertical, el hombro arriba, y con buena luz (o elige una de la galería). Si salió torcida, usa ⟲ Enderezar. En el editor: 💧 toca la piel para tomar el tono, ✂️ rodea cada tatuaje y, si hace falta, retócalo con el 🖌️ pincel o el 🧽 borrador suave; luego colócalo aquí abajo.</p>
         <div class="fotoBtns">
           <label class="btnfile primary">📷 Hacer foto<input type="file" id="fotoCam" accept="image/*" capture="environment"></label>
           <label class="btnfile">🖼️ Elegir foto<input type="file" id="fotoGal" accept="image/*"></label>
@@ -121,7 +121,18 @@
       <button type="button" id="edUsarTono" class="primary" disabled>Usar este tono</button>
     </div>
     <div data-p="lazo" hidden>
-      <span class="hint">Rodea el tatuaje con el dedo; al soltar se cierra. Revisa la caja azul: debe tocar los bordes del dibujo, tallos y trazos finos incluidos. Si no, usa «📏 Marcar el alto».</span>
+      <span class="hint">Rodea el tatuaje con el dedo; al soltar se cierra. Revisa la caja azul: debe tocar los bordes del dibujo, tallos y trazos finos incluidos. Si no, usa «📏 Marcar el alto». Después puedes retocar el recorte con el pincel o el borrador suave.</span>
+      <div id="edRetoque" hidden>
+        <span class="hint">🖌️ Pincel: trazo firme, como un bolígrafo, para recuperar trozos. 🧽 Borrador suave: difumina el borde, útil para encajar un tatuaje viejo. Con el Apple Pencil, la presión cambia el tamaño. Dos dedos siguen moviendo la foto.</span>
+        <button type="button" id="edPincel" class="ghost" aria-pressed="false">🖌️ Pincel</button>
+        <button type="button" id="edGoma" class="ghost" aria-pressed="false">🧽 Borrador suave</button>
+        <button type="button" id="edDeshacer" class="ghost small" disabled title="Deshacer el último trazo (Ctrl+Z)">↩ Deshacer</button>
+        <button type="button" id="edRehacer" class="ghost small" disabled title="Rehacer (Ctrl+Mayús+Z)">↪ Rehacer</button>
+        <button type="button" id="edMaskReset" class="ghost small">Restablecer máscara</button>
+        <label>Tamaño <input type="range" id="edBrocha" min="4" max="80" value="20" aria-valuetext="20 píxeles"><span id="edBrochaVal">20 px</span></label>
+        <label id="edDurezaLab" hidden>Dureza del borrador <input type="range" id="edDureza" min="0" max="100" value="25" aria-valuetext="25 por ciento"><span id="edDurezaVal">25 %</span></label>
+        <label>Ver máscara <select id="edMaskVista"><option value="off">Normal</option><option value="rojo">Capa roja</option><option value="tablero">Tablero</option></select></label>
+      </div>
       <label>Nombre <input type="text" id="edNombre" maxlength="30" placeholder="p. ej. rosa" autocomplete="off"></label>
       <label>Alto del tatuaje (cm) <input type="text" id="edAlto" inputmode="decimal" autocomplete="off" placeholder="obligatorio" aria-describedby="edAltoAyuda"><small id="edAltoAyuda" class="hint">Alto de la tinta, de arriba abajo del dibujo (no del hueco que rodeaste).</small></label>
       <button type="button" id="edCajaOk" class="ghost" aria-pressed="false" hidden>✓ La caja azul cubre todo el dibujo</button>
@@ -146,6 +157,6 @@
   Nueva versión del Moldeador disponible.<span id="updWarn" hidden> Al recargar se pierden la foto y los recortes.</span> <button type="button" id="updBtn" class="primary">Recargar</button>
   <button type="button" id="updLater" class="ghost">Luego</button>
 </div>
-<script type="module" src="js/app.js?v=13"></script>
+<script type="module" src="js/app.js?v=14"></script>
 </body>
 </html>

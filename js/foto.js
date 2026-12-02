@@ -2,7 +2,7 @@
 //  - promedio robusto de color (cuentagotas)
 //  - borde suave de un recorte (desenfoque de la máscara)
 //  - carta de la superficie del brazo: (cm desde el hombro, cm alrededor del brazo) ↔ UV, para colocar tatuajes
-import { gauss1d, dot, cross, norm } from './core.js?v=13';
+import { gauss1d, dot, cross, norm } from './core.js?v=14';
 
 // ---------- color ----------
 export const hex = (r, g, b) => '#' + [r, g, b].map(x => Math.round(x).toString(16).padStart(2, '0')).join('');
@@ -81,6 +81,140 @@ export function blurAlpha(a, w, h, radius) {
   const out = new Uint8ClampedArray(a.length);
   for (let i = 0; i < a.length; i++) out[i] = src[i];
   return out;
+}
+
+// ---------- pincel y borrador de la máscara del recorte (v14) ----------
+// Máscara w×h, valores 0–255. El pincel es un bolígrafo (borde duro); el borrador, un difuminado suave (hardness 0–1:
+// 1 = disco duro, 0 = caída suave desde el centro hasta el radio).
+/** Rellena un polígono cerrado (par-impar) en una máscara nueva del tamaño de la foto. */
+export function fillPolygon(pts, w, h) {
+  const a = new Uint8Array(w * h),
+    n = pts.length;
+  if (n < 3) return a;
+  for (let y = 0; y < h; y++) {
+    const ys = y + 0.5,
+      xs = [];
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const yi = pts[i][1],
+        yj = pts[j][1];
+      if (yi !== yj && yi > ys !== yj > ys) xs.push(pts[j][0] + ((pts[i][0] - pts[j][0]) * (ys - yj)) / (yi - yj));
+    }
+    xs.sort((p, q) => p - q);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const x0 = Math.max(0, Math.floor(xs[k])),
+        x1 = Math.min(w, Math.ceil(xs[k + 1]));
+      for (let x = x0; x < x1; x++) a[y * w + x] = 255;
+    }
+  }
+  return a;
+}
+/** Caja { x0, y0, x1, y1 } (x1/y1 exclusivos) de los píxeles ≥ thr, o null. */
+export function maskBounds(mask, w, h, thr = 1) {
+  let x0 = w,
+    y0 = h,
+    x1 = 0,
+    y1 = 0;
+  for (let i = 0; i < mask.length; i++)
+    if (mask[i] >= thr) {
+      const x = i % w,
+        y = (i - x) / w;
+      if (x < x0) x0 = x;
+      if (y < y0) y0 = y;
+      if (x + 1 > x1) x1 = x + 1;
+      if (y + 1 > y1) y1 = y + 1;
+    }
+  return x1 <= x0 ? null : { x0, y0, x1, y1 };
+}
+/** Copia un rectángulo de la máscara (para deshacer). */
+export function copyRect(mask, w, x0, y0, x1, y1) {
+  const rw = x1 - x0,
+    rh = y1 - y0,
+    data = new Uint8Array(rw * rh);
+  for (let y = 0; y < rh; y++) data.set(mask.subarray((y0 + y) * w + x0, (y0 + y) * w + x1), y * rw);
+  return { x0, y0, x1, y1, data };
+}
+/** Restaura un rectángulo copiado con copyRect. */
+export function pasteRect(mask, w, r) {
+  const rw = r.x1 - r.x0;
+  for (let y = 0; y < r.y1 - r.y0; y++) mask.set(r.data.subarray(y * rw, (y + 1) * rw), (r.y0 + y) * w + r.x0);
+}
+/**
+ * Sello de brocha en (cx, cy). erase: resta alfa con la caída; si no, pinta 255 (el máximo gana).
+ * Devuelve el rectángulo tocado { x0, y0, x1, y1 }.
+ */
+export function stampBrush(mask, w, h, cx, cy, radius, hardness = 1, erase = false, opacity = 1) {
+  const r = Math.max(0.5, radius),
+    inner = r * Math.min(1, Math.max(0, hardness)),
+    op = Math.min(1, Math.max(0, opacity)),
+    x0 = Math.max(0, Math.floor(cx - r - 1)),
+    x1 = Math.min(w, Math.ceil(cx + r + 1)),
+    y0 = Math.max(0, Math.floor(cy - r - 1)),
+    y1 = Math.min(h, Math.ceil(cy + r + 1));
+  for (let y = y0; y < y1; y++)
+    for (let x = x0; x < x1; x++) {
+      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (d > r) continue;
+      let k = 1;
+      if (d > inner) {
+        const t = (d - inner) / (r - inner || 1);
+        k = 1 - t * t * (3 - 2 * t);
+      }
+      const i = y * w + x,
+        a = k * op;
+      if (erase) mask[i] = Math.round(mask[i] * (1 - a));
+      else {
+        const v = Math.round(a * 255);
+        if (v > mask[i]) mask[i] = v;
+      }
+    }
+  return { x0, y0, x1, y1 };
+}
+/** Trazo de (x0, y0) a (x1, y1): sellos a lo largo del segmento. Devuelve el rectángulo tocado. */
+export function strokeBrush(mask, w, h, x0, y0, x1, y1, radius, hardness = 1, erase = false, opacity = 1) {
+  const dist = Math.hypot(x1 - x0, y1 - y0),
+    step = Math.max(0.35, radius * 0.25),
+    n = Math.max(1, Math.ceil(dist / step));
+  let bx0 = w,
+    by0 = h,
+    bx1 = 0,
+    by1 = 0;
+  for (let i = 0; i <= n; i++) {
+    const t = i / n,
+      r = stampBrush(mask, w, h, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, radius, hardness, erase, opacity);
+    if (r.x0 < bx0) bx0 = r.x0;
+    if (r.y0 < by0) by0 = r.y0;
+    if (r.x1 > bx1) bx1 = r.x1;
+    if (r.y1 > by1) by1 = r.y1;
+  }
+  return { x0: bx0, y0: by0, x1: bx1, y1: by1 };
+}
+/** Anillo de piel (255) alrededor de la máscara dura (alfa ≥ hard): a no más de R px del borde, por fuera. */
+export function ringFromMask(mask, w, h, R = 6, hard = 128) {
+  const ring = new Uint8Array(w * h),
+    R2 = R * R;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      if (mask[y * w + x] >= hard) continue;
+      let ok = false;
+      for (let yy = Math.max(0, y - R); yy <= Math.min(h - 1, y + R) && !ok; yy++)
+        for (let xx = Math.max(0, x - R); xx <= Math.min(w - 1, x + R); xx++)
+          if (mask[yy * w + xx] >= hard && (yy - y) * (yy - y) + (xx - x) * (xx - x) <= R2) ok = true;
+      if (ok) ring[y * w + x] = 255;
+    }
+  return ring;
+}
+/** Alfa de la máscara en (x, y) con interpolación bilineal (0 fuera). */
+export function sampleMask(mask, w, h, x, y) {
+  const x0 = Math.floor(x),
+    y0 = Math.floor(y);
+  if (x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) return 0;
+  const fx = x - x0,
+    fy = y - y0,
+    at = (ix, iy) => (ix < 0 || iy < 0 || ix >= w || iy >= h ? 0 : mask[iy * w + ix]);
+  return (
+    (1 - fy) * ((1 - fx) * at(x0, y0) + fx * at(x0 + 1, y0)) +
+    fy * ((1 - fx) * at(x0, y0 + 1) + fx * at(x0 + 1, y0 + 1))
+  );
 }
 // ---------- escala de un recorte (H9) ----------
 /**

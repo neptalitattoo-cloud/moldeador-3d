@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
-import { zipSync } from '../vendor/fflate.js?v=13';
-import * as K from './core.js?v=13';
-import { PARTS } from './parts.js?v=13';
-import { View2D } from './view2d.js?v=13';
-import { FotoEditor } from './editor.js?v=13';
-import * as FO from './foto.js?v=13';
-import { DecalGL } from './decalgl.js?v=13';
+import { zipSync } from '../vendor/fflate.js?v=14';
+import * as K from './core.js?v=14';
+import { PARTS } from './parts.js?v=14';
+import { View2D } from './view2d.js?v=14';
+import { FotoEditor } from './editor.js?v=14';
+import * as FO from './foto.js?v=14';
+import { DecalGL } from './decalgl.js?v=14';
 
 // ---------- entorno y utilidades ----------
 const $ = id => document.getElementById(id);
@@ -1342,7 +1342,7 @@ let workerInit = null;
 function startWorker(meta, buf) {
   workerInit = [meta, buf];
   try {
-    worker = new Worker(new URL('./fit-worker.js?v=13', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./fit-worker.js?v=14', import.meta.url), { type: 'module' });
   } catch {
     worker = null;
     return;
@@ -2148,6 +2148,22 @@ function wireFoto() {
   }
   if (saved) setSkin(saved, false);
   dbg('__editor', editor);
+  // alfa del PNG del recorte i: cuántos píxeles son sólidos, intermedios o vacíos (v14, borde suave / borrador)
+  dbg('__recorteAlfa', i => {
+    const c = decals[i] && decals[i].canvas;
+    if (!c) return null;
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let mid = 0,
+      solid = 0,
+      empty = 0;
+    for (let k = 3; k < d.length; k += 4) {
+      const a = d[k];
+      if (a === 0) empty++;
+      else if (a === 255) solid++;
+      else mid++;
+    }
+    return { mid, solid, empty, w: c.width, h: c.height };
+  });
 }
 function wireUploads() {
   $('tex').onchange = e => {
