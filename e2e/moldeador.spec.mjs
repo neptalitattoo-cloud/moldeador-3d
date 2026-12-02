@@ -796,7 +796,7 @@ test('foto JPEG con EXIF «girada 90°» (Orientation = 6): el editor la ve dere
   expect(errs).toEqual([]);
 });
 
-test('pincel y borrador suave (v14): retocan la máscara, el borde tiene alfa intermedio, deshacer funciona, 8 × 10 no se estropea', async ({
+test('pincel y borrador suave (v14–v15): retocan la máscara, el borde tiene alfa intermedio, deshacer funciona, 8 × 10 no se estropea', async ({
   page,
 }) => {
   const errs = vigilarErrores(page);
@@ -806,6 +806,13 @@ test('pincel y borrador suave (v14): retocan la máscara, el borde tiene alfa in
   await page.fill('#edAlto', '10');
   await page.click('#edCajaOk');
   await expect(page.locator('#edRetoque')).toBeVisible();
+  // v15: al pintar, la vista pasa sola a capa roja; el tamaño se ve en px y mm
+  await page.selectOption('#edMaskVista', 'off');
+  await page.click('#edPincel');
+  await expect(page.locator('#edPincel')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#edMaskVista')).toHaveValue('rojo');
+  await expect(page.locator('#edBrochaVal')).toContainText('px');
+  await expect(page.locator('#edBrochaVal')).toContainText('mm');
   await page.selectOption('#edMaskVista', 'rojo');
   // borde suave a 0: el alfa intermedio tiene que venir del borrador, no del deslizador
   await page.locator('#edBorde').evaluate(el => {

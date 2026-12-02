@@ -2,15 +2,15 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-6btb7+lqaqlIQkYa5sOsBjnj+D9JmjkpZZkalw1Wp3w='; worker-src 'self'; img-src 'self' blob: data:; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-Htb1u8dnhbnQWybgU/s9jl3+RwZGzcMv89ev5fjzwUU='; worker-src 'self'; img-src 'self' blob: data:; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#1d1b1a">
 <title>Moldeador 3D · medidas del cliente</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="css/app.css?v=14">
-<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js?v=14","three/addons/OrbitControls.js":"./vendor/OrbitControls.js?v=14"}}</script>
+<link rel="stylesheet" href="css/app.css?v=15">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js?v=15","three/addons/OrbitControls.js":"./vendor/OrbitControls.js?v=15"}}</script>
 </head>
 <body>
 <header>
@@ -123,13 +123,13 @@
     <div data-p="lazo" hidden>
       <span class="hint">Rodea el tatuaje con el dedo; al soltar se cierra. Revisa la caja azul: debe tocar los bordes del dibujo, tallos y trazos finos incluidos. Si no, usa «📏 Marcar el alto». Después puedes retocar el recorte con el pincel o el borrador suave.</span>
       <div id="edRetoque" hidden>
-        <span class="hint">🖌️ Pincel: trazo firme, como un bolígrafo, para recuperar trozos. 🧽 Borrador suave: difumina el borde, útil para encajar un tatuaje viejo. Con el Apple Pencil, la presión cambia el tamaño. Dos dedos siguen moviendo la foto.</span>
+        <span class="hint">🖌️ Pincel: trazo firme, como un bolígrafo, para recuperar trozos. 🧽 Borrador suave: difumina el borde, útil para encajar un tatuaje viejo. Al pintar se muestra la capa roja. Con el Apple Pencil, la presión cambia el tamaño (el círculo relleno es el trazo real). Dos dedos siguen moviendo la foto.</span>
         <button type="button" id="edPincel" class="ghost" aria-pressed="false">🖌️ Pincel</button>
         <button type="button" id="edGoma" class="ghost" aria-pressed="false">🧽 Borrador suave</button>
         <button type="button" id="edDeshacer" class="ghost small" disabled title="Deshacer el último trazo (Ctrl+Z)">↩ Deshacer</button>
         <button type="button" id="edRehacer" class="ghost small" disabled title="Rehacer (Ctrl+Mayús+Z)">↪ Rehacer</button>
         <button type="button" id="edMaskReset" class="ghost small">Restablecer máscara</button>
-        <label>Tamaño <input type="range" id="edBrocha" min="4" max="80" value="20" aria-valuetext="20 píxeles"><span id="edBrochaVal">20 px</span></label>
+        <label>Tamaño <input type="range" id="edBrocha" min="4" max="160" value="20" aria-valuetext="20 píxeles"><span id="edBrochaVal">20 px</span></label>
         <label id="edDurezaLab" hidden>Dureza del borrador <input type="range" id="edDureza" min="0" max="100" value="25" aria-valuetext="25 por ciento"><span id="edDurezaVal">25 %</span></label>
         <label>Ver máscara <select id="edMaskVista"><option value="off">Normal</option><option value="rojo">Capa roja</option><option value="tablero">Tablero</option></select></label>
       </div>
@@ -139,8 +139,8 @@
       <button type="button" id="edMarcar" class="ghost" aria-pressed="false" title="Toca arriba y abajo de la tinta (o traza la línea): el alto escrito es esa distancia">📏 Marcar el alto</button>
       <button type="button" id="edDesenrollar" class="ghost" aria-pressed="false" title="Toca el borde izquierdo y el derecho del brazo a la altura del tatuaje: el ancho sale como el arco sobre la piel">↔ Desenrollar</button>
       <button type="button" id="edBrazoQuitar" class="ghost small" hidden>✕ Quitar desenrollar</button>
-      <label>Borde suave <input type="range" id="edBorde" min="0" max="30" value="8"></label>
-      <button type="button" id="edBorrar" class="ghost">Borrar trazo</button>
+      <label>Borde suave <input type="range" id="edBorde" min="0" max="30" value="8"><small class="hint">Solo ensancha el borde; no come lo pintado con el pincel.</small></label>
+      <button type="button" id="edBorrar" class="ghost">✕ Borrar lazo y retoques</button>
       <button type="button" id="edRecortar" class="primary" disabled>Añadir recorte</button>
       <small id="edTinta" class="hint ed-info" aria-live="polite"></small>
     </div>
@@ -157,6 +157,6 @@
   Nueva versión del Moldeador disponible.<span id="updWarn" hidden> Al recargar se pierden la foto y los recortes.</span> <button type="button" id="updBtn" class="primary">Recargar</button>
   <button type="button" id="updLater" class="ghost">Luego</button>
 </div>
-<script type="module" src="js/app.js?v=14"></script>
+<script type="module" src="js/app.js?v=15"></script>
 </body>
 </html>

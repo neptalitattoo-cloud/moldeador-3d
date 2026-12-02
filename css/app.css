@@ -649,6 +649,9 @@ html.editing body {
 .ed-panel button[aria-pressed='true'] {
   background: var(--acc);
   color: #1d1b1a;
+  outline: 2px solid #fff8;
+  outline-offset: 1px;
+  box-shadow: 0 0 0 1px #0006;
 }
 .aviso-fijo {
   position: fixed;

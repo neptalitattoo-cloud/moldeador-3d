@@ -96,3 +96,9 @@ Arrastra para mover, pellizca o usa la rueda para hacer zoom y toca dos veces pa
 - **🧽 Borrador suave**: quita o difumina el borde (dureza 0–100 %), para encajar un tatuaje viejo sin un corte duro. El alfa suave se conserva en el recorte, en el 3D, en el sangrado y en el PNG para Procreate.
 - **↩ Deshacer / ↪ Rehacer** (20 pasos), **Restablecer máscara** (vuelve al lazo) y **Ver máscara** (capa roja o tablero).
 - El tamaño se muestra en px, o en mm/cm si has calibrado con «Medir». Dos dedos siguen moviendo y acercando la foto. La caja de tinta (y el alto) se miden sobre la máscara dura (alfa > 0,5), así que el borde suave no ensancha el tatuaje.
+
+## Novedades v15 (mejoras del pincel y del borrador)
+- El borrador suave ya no depende de la velocidad del trazo: un pase lento y uno rápido dejan el mismo borde.
+- Al elegir pincel o borrador, la vista pasa sola a «Capa roja» para ver lo que se retoca. El «Borde suave» solo ensancha el borde y no come lo recuperado con el pincel.
+- Un toque suelto en la foto ya no borra el lazo ni los retoques (hace falta arrastrar un poco para empezar un lazo nuevo). «✕ Borrar lazo y retoques» pide confirmación si hay cambios.
+- El tamaño se ve en px y en mm/cm cuando hay escala (calibrado o con el alto escrito). El círculo del Pencil muestra el tamaño real según la presión. El recorte vacío no se puede añadir, y el historial tiene un tope de memoria.

@@ -2,7 +2,7 @@
 //  - promedio robusto de color (cuentagotas)
 //  - borde suave de un recorte (desenfoque de la máscara)
 //  - carta de la superficie del brazo: (cm desde el hombro, cm alrededor del brazo) ↔ UV, para colocar tatuajes
-import { gauss1d, dot, cross, norm } from './core.js?v=14';
+import { gauss1d, dot, cross, norm } from './core.js?v=15';
 
 // ---------- color ----------
 export const hex = (r, g, b) => '#' + [r, g, b].map(x => Math.round(x).toString(16).padStart(2, '0')).join('');
@@ -80,6 +80,15 @@ export function blurAlpha(a, w, h, radius) {
   }
   const out = new Uint8ClampedArray(a.length);
   for (let i = 0; i < a.length; i++) out[i] = src[i];
+  return out;
+}
+
+/** Desenfoque que solo ensancha: el interior no pierde alfa (el pincel duro no se come). */
+export function blurOutward(a, w, h, radius) {
+  const b = blurAlpha(a, w, h, radius);
+  if (b === a) return a;
+  const out = new Uint8ClampedArray(a.length);
+  for (let i = 0; i < a.length; i++) out[i] = a[i] > b[i] ? a[i] : b[i];
   return out;
 }
 
@@ -161,8 +170,10 @@ export function stampBrush(mask, w, h, cx, cy, radius, hardness = 1, erase = fal
       }
       const i = y * w + x,
         a = k * op;
-      if (erase) mask[i] = Math.round(mask[i] * (1 - a));
-      else {
+      if (erase) {
+        const v = Math.round(mask[i] * (1 - a));
+        mask[i] = v < MASK_DUST ? 0 : v;
+      } else {
         const v = Math.round(a * 255);
         if (v > mask[i]) mask[i] = v;
       }
@@ -188,19 +199,99 @@ export function strokeBrush(mask, w, h, x0, y0, x1, y1, radius, hardness = 1, er
   }
   return { x0: bx0, y0: by0, x1: bx1, y1: by1 };
 }
-/** Anillo de piel (255) alrededor de la máscara dura (alfa ≥ hard): a no más de R px del borde, por fuera. */
-export function ringFromMask(mask, w, h, R = 6, hard = 128) {
-  const ring = new Uint8Array(w * h),
-    R2 = R * R;
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      if (mask[y * w + x] >= hard) continue;
-      let ok = false;
-      for (let yy = Math.max(0, y - R); yy <= Math.min(h - 1, y + R) && !ok; yy++)
-        for (let xx = Math.max(0, x - R); xx <= Math.min(w - 1, x + R); xx++)
-          if (mask[yy * w + xx] >= hard && (yy - y) * (yy - y) + (xx - x) * (xx - x) <= R2) ok = true;
-      if (ok) ring[y * w + x] = 255;
+/** Umbral por debajo del cual el borrador deja el píxel a 0 (evita «polvo» que agranda el recorte). */
+export const MASK_DUST = 8;
+
+/** Sello en un búfer de cobertura: se queda con el máximo (no acumula). */
+export function stampCoverage(cov, w, h, cx, cy, radius, hardness = 1, opacity = 1) {
+  const r = Math.max(0.5, radius),
+    inner = r * Math.min(1, Math.max(0, hardness)),
+    op = Math.min(1, Math.max(0, opacity)),
+    x0 = Math.max(0, Math.floor(cx - r - 1)),
+    x1 = Math.min(w, Math.ceil(cx + r + 1)),
+    y0 = Math.max(0, Math.floor(cy - r - 1)),
+    y1 = Math.min(h, Math.ceil(cy + r + 1));
+  for (let y = y0; y < y1; y++)
+    for (let x = x0; x < x1; x++) {
+      const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (d > r) continue;
+      let k = 1;
+      if (d > inner) {
+        const t = (d - inner) / (r - inner || 1);
+        k = 1 - t * t * (3 - 2 * t);
+      }
+      const i = y * w + x,
+        v = Math.round(k * op * 255);
+      if (v > cov[i]) cov[i] = v;
     }
+  return { x0, y0, x1, y1 };
+}
+
+/** Trazo en el búfer de cobertura (máximo). */
+export function strokeCoverage(cov, w, h, x0, y0, x1, y1, radius, hardness = 1, opacity = 1) {
+  const dist = Math.hypot(x1 - x0, y1 - y0),
+    step = Math.max(0.35, radius * 0.25),
+    n = Math.max(1, Math.ceil(dist / step));
+  let bx0 = w,
+    by0 = h,
+    bx1 = 0,
+    by1 = 0;
+  for (let i = 0; i <= n; i++) {
+    const t = i / n,
+      r = stampCoverage(cov, w, h, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, radius, hardness, opacity);
+    if (r.x0 < bx0) bx0 = r.x0;
+    if (r.y0 < by0) by0 = r.y0;
+    if (r.x1 > bx1) bx1 = r.x1;
+    if (r.y1 > by1) by1 = r.y1;
+  }
+  return { x0: bx0, y0: by0, x1: bx1, y1: by1 };
+}
+
+/** Aplica la cobertura de un trazo sobre la máscara de partida (el borrador no se acumula al solapar sellos). */
+export function applyCoverage(mask, before, cov, w, rect, erase) {
+  const x0 = Math.max(0, rect.x0),
+    y0 = Math.max(0, rect.y0),
+    x1 = Math.max(x0, rect.x1),
+    y1 = Math.max(y0, rect.y1);
+  for (let y = y0; y < y1; y++)
+    for (let x = x0; x < x1; x++) {
+      const i = y * w + x;
+      if (erase) {
+        const v = Math.round(before[i] * (1 - cov[i] / 255));
+        mask[i] = v < MASK_DUST ? 0 : v;
+      } else if (cov[i] > before[i] && cov[i] > mask[i]) mask[i] = cov[i];
+      else mask[i] = before[i] > mask[i] ? before[i] : mask[i] < before[i] ? before[i] : before[i];
+    }
+  return { x0, y0, x1, y1 };
+}
+
+/** Anillo de piel (255) alrededor de la máscara dura (alfa ≥ hard): dilatación separable (Chebyshev), O(área·R). */
+export function ringFromMask(mask, w, h, R = 6, hard = 128) {
+  const n = w * h,
+    tmp = new Uint8Array(n),
+    ring = new Uint8Array(n),
+    rr = Math.max(0, R | 0);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    let cnt = 0;
+    for (let x = -rr; x < w; x++) {
+      const inR = x + rr,
+        outL = x - rr - 1;
+      if (inR >= 0 && inR < w && mask[row + inR] >= hard) cnt++;
+      if (outL >= 0 && mask[row + outL] >= hard) cnt--;
+      if (x >= 0 && cnt) tmp[row + x] = 255;
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let cnt = 0;
+    for (let y = -rr; y < h; y++) {
+      const inD = y + rr,
+        outU = y - rr - 1;
+      if (inD >= 0 && inD < h && tmp[inD * w + x]) cnt++;
+      if (outU >= 0 && tmp[outU * w + x]) cnt--;
+      if (y >= 0 && cnt && mask[y * w + x] < hard) ring[y * w + x] = 255;
+    }
+  }
   return ring;
 }
 /** Alfa de la máscara en (x, y) con interpolación bilineal (0 fuera). */

@@ -820,3 +820,68 @@ test('la caja de tinta (alfa > 0,5) no se ensancha con un borde suave de 40–12
   assert.deepEqual(hard, { x0: 10, y0: 10, x1: 30, y1: 30 });
   assert.deepEqual(all, { x0: 8, y0: 8, x1: 32, y1: 32 });
 });
+
+test('borrador: dos sellos en el mismo punto de un trazo dejan el mismo alfa que uno', () => {
+  const w = 50,
+    h = 40,
+    before = new Uint8Array(w * h).fill(255),
+    cov1 = new Uint8Array(w * h),
+    cov2 = new Uint8Array(w * h),
+    a = before.slice(),
+    b = before.slice();
+  const r1 = FO.stampCoverage(cov1, w, h, 25, 20, 10, 0, 1);
+  FO.applyCoverage(a, before, cov1, w, r1, true);
+  FO.stampCoverage(cov2, w, h, 25, 20, 10, 0, 1);
+  FO.stampCoverage(cov2, w, h, 25, 20, 10, 0, 1); // el máximo no acumula
+  FO.applyCoverage(b, before, cov2, w, r1, true);
+  for (let i = 0; i < a.length; i++) assert.equal(b[i], a[i], `i=${i}`);
+  assert.ok(a[20 * w + 25] < 10);
+  const mid = a.filter(v => v > 0 && v < 255);
+  assert.ok(mid.length >= 20, `intermedios: ${mid.length}`);
+});
+
+test('borde suave hacia fuera: una línea fina de pincel no pierde alfa en el centro', () => {
+  const w = 80,
+    h = 40,
+    a = new Uint8ClampedArray(w * h);
+  for (let y = 18; y < 22; y++) for (let x = 10; x < 70; x++) a[y * w + x] = 255; // 4 px de alto
+  const soft = FO.blurOutward(a, w, h, 12);
+  assert.equal(soft[20 * w + 40], 255);
+  assert.ok(soft[16 * w + 40] > 0 && soft[16 * w + 40] < 255, 'el halo se ensancha');
+  assert.ok(soft[20 * w + 40] >= a[20 * w + 40]);
+});
+
+test('anillo: solo fuera de la máscara dura, a no más de R px (Chebyshev)', () => {
+  const w = 40,
+    h = 40,
+    m = new Uint8Array(w * h),
+    R = 4;
+  for (let y = 15; y < 25; y++) for (let x = 15; x < 25; x++) m[y * w + x] = 255;
+  const ring = FO.ringFromMask(m, w, h, R, 128);
+  let n = 0;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      if (ring[y * w + x]) {
+        n++;
+        assert.ok(m[y * w + x] < 128, 'el anillo no pisa la máscara dura');
+        assert.ok(x >= 15 - R && x < 25 + R && y >= 15 - R && y < 25 + R, `fuera de R: ${x},${y}`);
+      }
+    }
+  assert.ok(n > 50, `anillo ${n}`);
+  assert.equal(ring[20 * w + 20], 0); // interior
+  assert.equal(ring[20 * w + 14], 255); // justo fuera, a 1 px
+  assert.equal(ring[20 * w + 15 - R - 1], 0); // más allá de R
+});
+
+test('polvo del borrador: valores < 8 se ponen a 0 y maskBounds(8) no los cuenta', () => {
+  const w = 30,
+    h = 20,
+    m = new Uint8Array(w * h).fill(255);
+  FO.stampBrush(m, w, h, 15, 10, 8, 0, true, 1);
+  // nada entre 1 y 7
+  assert.equal(m.filter(v => v > 0 && v < 8).length, 0);
+  const tight = FO.maskBounds(m, w, h, FO.MASK_DUST),
+    loose = FO.maskBounds(m, w, h, 1);
+  assert.ok(tight);
+  assert.deepEqual(tight, loose);
+});

@@ -60,6 +60,9 @@ Static web tool (Spanish UI) that reshapes a 3D right arm to a client's measurem
 
 - After the lasso, **🖌️ Pincel** (hard pen, restores missed ink) and **🧽 Borrador suave** (feathered eraser) refine the cut-out. Pencil pressure changes size. Undo/redo (20 steps), reset mask, and a red/checkerboard mask view. Soft alpha is kept in the PNG, 3D paint, bleed and Procreate export; the ink box still uses alpha > 0.5.
 
+## v15
+- Eraser no longer depends on stroke speed. Painting auto-switches to the red mask view. Soft edge only expands (does not fade hard brush strokes). A tap no longer clears the lasso. Brush size shows px and mm/cm when a scale is known.
+
 ## Run locally
 ```
 python3 -m http.server 8000

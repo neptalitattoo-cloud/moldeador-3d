@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
-import { zipSync } from '../vendor/fflate.js?v=14';
-import * as K from './core.js?v=14';
-import { PARTS } from './parts.js?v=14';
-import { View2D } from './view2d.js?v=14';
-import { FotoEditor } from './editor.js?v=14';
-import * as FO from './foto.js?v=14';
-import { DecalGL } from './decalgl.js?v=14';
+import { zipSync } from '../vendor/fflate.js?v=15';
+import * as K from './core.js?v=15';
+import { PARTS } from './parts.js?v=15';
+import { View2D } from './view2d.js?v=15';
+import { FotoEditor } from './editor.js?v=15';
+import * as FO from './foto.js?v=15';
+import { DecalGL } from './decalgl.js?v=15';
 
 // ---------- entorno y utilidades ----------
 const $ = id => document.getElementById(id);
@@ -1342,7 +1342,7 @@ let workerInit = null;
 function startWorker(meta, buf) {
   workerInit = [meta, buf];
   try {
-    worker = new Worker(new URL('./fit-worker.js?v=14', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./fit-worker.js?v=15', import.meta.url), { type: 'module' });
   } catch {
     worker = null;
     return;
