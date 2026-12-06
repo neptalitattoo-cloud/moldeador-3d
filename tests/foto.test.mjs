@@ -12,6 +12,18 @@ const base = K.loadBase(meta, bin.buffer.slice(bin.byteOffset, bin.byteOffset + 
 const fit = K.fit(base, K.EJEMPLO);
 const chart = FO.surfaceChart(base, fit.P, fit.report.tape);
 const loc = FO.uvLocator(base, chart);
+// Zonas anatómicas (cm desde el hombro por la cinta) relativas a las estaciones del brazo ajustado, no a la malla base:
+// el codo (32) y la muñeca (56) son las medidas del ejemplo; la axila depende de la malla (17,1 cm en la malla anterior,
+// ≈ 19,3 en la de Human Base Meshes, con un deltoides más largo). Antes «brazo» era d = 22 (axila + 5) y «deltoides»
+// d = 10 (axila − 7): se mantienen esas distancias a la axila.
+const TAPES = K.stationS(base, fit.P).tapes,
+  D_BRAZO = TAPES.c_axila + 5,
+  D_DELT = TAPES.c_axila - 7,
+  // «muñeca»: antes d = 53 (el 8 × 10 bajaba 2 cm por el dorso de la mano). En esta malla el codo y la muñeca están
+  // algo flexionados (pose A) y la eminencia del pulgar empieza más cerca de la muñeca: por la palma (150–180°) la carta
+  // acaba ≈ 1 cm antes, así que el recorte de prueba baja sólo 0,5 cm de la muñeca.
+  D_MUNECA = TAPES.c_muneca - 4.5;
+const cm = d => +d.toFixed(1);
 
 // imagen RGBA w×h rellena con f(x, y) → [r, g, b, a]
 const img = (w, h, f) => {
@@ -182,12 +194,12 @@ const medir = dec => {
 const resumen = [];
 
 test('cm reales: un recorte de 8 × 10 cm mide 8 × 10 cm en la piel (±2 %) en brazo, antebrazo y muñeca, en 5 lados', () => {
-  for (const d of [22, 38, 50, 53])
+  for (const d of [D_BRAZO, 38, 50, D_MUNECA])
     for (const ang of [0, 90, 180, -90, 150]) {
       const { w, h } = medir({ d, ang, rot: 0 });
       resumen.push([d, ang, 0, w, h]);
-      assert.ok(Math.abs(pct(w, W)) <= 2, `d=${d} ${ang}°: ancho ${w.toFixed(2)} cm (${pct(w, W).toFixed(1)} %)`);
-      assert.ok(Math.abs(pct(h, H)) <= 2, `d=${d} ${ang}°: alto ${h.toFixed(2)} cm (${pct(h, H).toFixed(1)} %)`);
+      assert.ok(Math.abs(pct(w, W)) <= 2, `d=${cm(d)} ${ang}°: ancho ${w.toFixed(2)} cm (${pct(w, W).toFixed(1)} %)`);
+      assert.ok(Math.abs(pct(h, H)) <= 2, `d=${cm(d)} ${ang}°: alto ${h.toFixed(2)} cm (${pct(h, H).toFixed(1)} %)`);
     }
 });
 
@@ -200,14 +212,17 @@ test('cm reales: la FORMA del 8 × 10 sin girar, no sólo los ejes: bordes y dia
     [-4, -5, 4, 5, Math.hypot(8, 10)],
     [4, -5, -4, 5, Math.hypot(8, 10)],
   ];
-  // tolerancias por zona (medidas, no deseadas): el brazo y el antebrazo bajo son casi desarrollables; cerca del codo
-  // (d = 38 cruza de 33 a 43 cm, codo a 32) y en el deltoides la superficie se tuerce y las diagonales se separan
+  // tolerancias por zona (medidas, no deseadas): el antebrazo bajo es casi desarrollable; cerca del codo
+  // (d = 38 cruza de 33 a 43 cm, codo a 32) y en el deltoides la superficie se tuerce y las diagonales se separan.
+  // Brazo y deltoides: antes 3/5 % y 4/6 %; con la malla de Human Base Meshes el tramo axila → codo es más corto
+  // (≈ 12,6 cm en vez de 15) y el ejemplo comprime el brazo base (42 → 32 cm), así que el 8 × 10 toca la axila o el
+  // codo: medido 3,6/7,3 % y 4,2/7,9 %.
   const peor = {};
   for (const [zona, d, angs, tB, tD] of [
-    ['brazo', 22, [0, 90, 180, -90], 3, 5],
+    ['brazo', D_BRAZO, [0, 90, 180, -90], 4, 8],
     ['antebrazo bajo', 50, [0, 90, 180, -90], 3, 5],
     ['junto al codo', 38, [0, 90, 180, -90], 4, 7.5],
-    ['deltoides', 10, [0, 45, -45], 4, 6],
+    ['deltoides', D_DELT, [0, 45, -45], 4.5, 8.5],
   ])
     for (const ang of angs) {
       const tris = trisDe({ d, ang, rot: 0 });
@@ -217,7 +232,7 @@ test('cm reales: la FORMA del 8 × 10 sin girar, no sólo los ejes: bordes y dia
           err = Math.abs(pct(v, t)),
           k = `${zona} ${diag ? 'diagonal' : 'borde'}`;
         peor[k] = Math.max(peor[k] || 0, err);
-        assert.ok(err <= (diag ? tD : tB), `d=${d} ${ang}°: (${a},${b})→(${c},${e}) mide ${v.toFixed(2)} de ${t}`);
+        assert.ok(err <= (diag ? tD : tB), `d=${cm(d)} ${ang}°: (${a},${b})→(${c},${e}) mide ${v.toFixed(2)} de ${t}`);
       }
     }
   console.log(
@@ -227,27 +242,28 @@ test('cm reales: la FORMA del 8 × 10 sin girar, no sólo los ejes: bordes y dia
   );
 });
 
-test('aviso de deformación (H32): sale en el deltoides a ±90° (d = 10) y no en el brazo a 0° (d = 22)', () => {
+test('aviso de deformación (H32): sale en el deltoides a ±90° (axila − 7) y no en el brazo a 0° (axila + 5)', () => {
   const s = (d, ang) => FO.decalStretch(trisDe({ d, ang, rot: 0 }), fit.P, W, H);
-  for (const ang of [90, -90]) assert.ok(s(10, ang) > 0.05, `d=10 ${ang}°: ${(100 * s(10, ang)).toFixed(1)} %`);
-  assert.ok(s(22, 0) < 0.05, `d=22 0°: ${(100 * s(22, 0)).toFixed(1)} %`);
+  for (const ang of [90, -90])
+    assert.ok(s(D_DELT, ang) > 0.05, `d=${cm(D_DELT)} ${ang}°: ${(100 * s(D_DELT, ang)).toFixed(1)} %`);
+  assert.ok(s(D_BRAZO, 0) < 0.05, `d=${cm(D_BRAZO)} 0°: ${(100 * s(D_BRAZO, 0)).toFixed(1)} %`);
   // la medida es la de los bordes y las diagonales del dibujo, la misma que la prueba de forma
-  const t = trisDe({ d: 22, ang: 0, rot: 0 }),
+  const t = trisDe({ d: D_BRAZO, ang: 0, rot: 0 }),
     diag = FO.measureOnMesh(t, fit.P, -W / 2, -H / 2, W / 2, H / 2, 600) / Math.hypot(W, H) - 1;
-  assert.ok(s(22, 0) + 1e-3 >= Math.abs(diag), 'incluye la diagonal');
+  assert.ok(s(D_BRAZO, 0) + 1e-3 >= Math.abs(diag), 'incluye la diagonal');
 });
 test.todo(
   'forma sin cizalla (para el 10): diagonales ≤ 3 % en brazo y antebrazo y ≤ 5 % junto al codo y en el deltoides',
 );
 
 test('cm reales: girado 30° y 90°, ancho y alto a ±6 %', () => {
-  for (const d of [22, 38, 50])
+  for (const d of [D_BRAZO, 38, 50])
     for (const ang of [0, 90, 180])
       for (const rot of [30, 90]) {
         const { w, h } = medir({ d, ang, rot });
         resumen.push([d, ang, rot, w, h]);
-        assert.ok(Math.abs(pct(w, W)) <= 6, `d=${d} ${ang}° giro ${rot}: ancho ${w.toFixed(2)} cm`);
-        assert.ok(Math.abs(pct(h, H)) <= 6, `d=${d} ${ang}° giro ${rot}: alto ${h.toFixed(2)} cm`);
+        assert.ok(Math.abs(pct(w, W)) <= 6, `d=${cm(d)} ${ang}° giro ${rot}: ancho ${w.toFixed(2)} cm`);
+        assert.ok(Math.abs(pct(h, H)) <= 6, `d=${cm(d)} ${ang}° giro ${rot}: alto ${h.toFixed(2)} cm`);
       }
   const err = resumen.map(([, , rot, w, h]) => [rot, Math.abs(pct(w, W)), Math.abs(pct(h, H))]);
   const peor = r => Math.max(...err.filter(e => (r ? e[0] : !e[0])).flatMap(e => [e[1], e[2]])).toFixed(2);
@@ -267,10 +283,10 @@ test('cm reales: cruzando la costura de la UV mide lo mismo y no deja huecos', (
     for (let k = 1; k < xs.length; k++) if (Math.abs(xs[k] - xs[k - 1]) > 0.1) costura = ang;
   }
   assert.ok(costura != null, 'no se encontró la costura');
-  for (const d of [22, 38, 50]) {
+  for (const d of [D_BRAZO, 38, 50]) {
     const { w, h } = medir({ d, ang: costura, rot: 0 });
-    assert.ok(Math.abs(pct(w, W)) <= 2, `costura ${costura}° d=${d}: ancho ${w.toFixed(2)} cm`);
-    assert.ok(Math.abs(pct(h, H)) <= 2, `costura ${costura}° d=${d}: alto ${h.toFixed(2)} cm`);
+    assert.ok(Math.abs(pct(w, W)) <= 2, `costura ${costura}° d=${cm(d)}: ancho ${w.toFixed(2)} cm`);
+    assert.ok(Math.abs(pct(h, H)) <= 2, `costura ${costura}° d=${cm(d)}: alto ${h.toFixed(2)} cm`);
   }
 });
 
@@ -517,7 +533,9 @@ test('mover con el dedo: lo agarrado queda bajo el dedo (±1 mm, medido en 3D so
 test('el alcance del recorte: llega al dorso de la mano y no pasa de ahí', () => {
   assert.ok(chart.dMax > K.EJEMPLO.hombro_muneca + 2, `dMax ${chart.dMax}`);
   assert.ok(chart.dMax < K.EJEMPLO.hombro_muneca + 8, `dMax ${chart.dMax}`);
-  assert.ok(chart.dMin < 5, `dMin ${chart.dMin}`); // el hombro (encima de la axila) no tiene contorno cerrado
+  // el hombro (encima de la axila) no tiene contorno cerrado, pero la carta sube al menos 10 cm por encima de la axila
+  // (antes «dMin < 5» con la axila a 17,1 cm; con la malla nueva la axila está a ≈ 19,3 y dMin ≈ 6,7)
+  assert.ok(chart.dMin < TAPES.c_axila - 10, `dMin ${chart.dMin}`);
 });
 
 test('pellizco (H36): en la vista 2D el dibujo gira lo mismo que los dedos (±1°) en d = 22, 30, 38 y 50', () => {

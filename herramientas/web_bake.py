@@ -1,6 +1,9 @@
-# Hornea la malla base del brazo derecho para la web (geometría limpia, UV originales).
-# Uso: MOLDEADOR_SRC_OBJ=/ruta/brazo_vertical.obj python3 herramientas/web_bake.py [--out DIR]
-# (el OBJ fuente no está en el repo: es un modelo de terceros; el resultado sí: data/brazo_derecho.*)
+# Hornea una malla base (por defecto el brazo derecho) para la web: geometría limpia, UV, línea central, línea externa,
+# estaciones anatómicas y marco de la mano, en data/<parte>.json/.bin.
+# Uso: MOLDEADOR_SRC_OBJ=/ruta/brazo_hbm.obj python3 herramientas/web_bake.py [--out DIR] [--parte brazo_derecho]
+# El OBJ fuente (y su JSON de articulaciones <obj sin .obj>.json) lo genera herramientas/hbm_bake_blender.py desde
+# Human Base Meshes (CC0); no está en el repo, el resultado sí. Sin MOLDEADOR_SRC_OBJ se rehornea la malla del repo
+# con las estaciones de su meta.
 import json
 import pathlib
 import sys
@@ -10,21 +13,19 @@ import fit_measures as fm  # noqa: E402
 import hand_measure as hm  # noqa: E402
 import numpy as np  # noqa: E402
 
-PARTE = 'brazo_derecho'
-CENTRE_STEP = 0.25  # cm: paso de la línea central (C, T)
+PARTE = sys.argv[sys.argv.index('--parte') + 1] if '--parte' in sys.argv else 'brazo_derecho'
+CENTRE_STEP = fm.STEP  # cm: paso de la línea central (C, T)
 MER_STEP = 0.5  # cm: paso de los conjuntos de la línea externa
 MER_WINDOW = 0.3  # cm: media ventana de cada conjunto
 MER_CONE_DEG = 12  # grados: apertura alrededor de la dirección externa
 TIP_CLEAR = 0.05  # cm: se descartan conjuntos a esta altura de la punta del hombro
 MCP_FRAC = 0.46  # fracción del largo de la mano donde están los nudillos
-# Estaciones anatómicas (s en cm desde el extremo de la mano). Se leen del meta ya horneado de la parte;
-# estos valores sólo se usan la primera vez que se hornea.
-ESTACIONES_INICIALES = {'S_AX': 64.93, 'S_EL': 49.5, 'S_WR': 25.5}
+FUENTE = 'Human Base Meshes v1.4.1 (Blender Studio), GEO-body_male_realistic, CC0 1.0'
+ESTACIONES = {'S_WR': 'muneca', 'S_EL': 'codo', 'S_AX': 'axila'}  # estación → articulación del JSON
 
 out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1]) if '--out' in sys.argv else fm.REPO / 'data'
 previo = fm.REPO / 'data' / f'{PARTE}.json'
-est = {k: json.loads(previo.read_text())[k] for k in ESTACIONES_INICIALES} if previo.exists() else ESTACIONES_INICIALES
-S_AX, S_EL, S_WR = est['S_AX'], est['S_EL'], est['S_WR']
+meta_previo = json.loads(previo.read_text()) if previo.exists() else {}
 
 V0, VT, F, FT = fm.V0, fm.VT, fm.F, fm.FT
 M = fm.measure(V0)
@@ -32,6 +33,17 @@ C, T, ss = M['C'], M['T'], M['ss']
 s_v, off = M['s_v'], M['off']
 tip = int(np.argmax(V0[:, 1]))
 s_tip = float(s_v[tip])
+
+# Estaciones anatómicas (s en cm desde el extremo de la mano, por la línea central): con el OBJ fuente, proyectando
+# las articulaciones de su JSON; si no, las del meta ya horneado.
+if fm.JOINTS:
+    est = {k: round(float(fm.project(np.array([fm.JOINTS[j]]), C, T)[0][0]), 2) for k, j in ESTACIONES.items()}
+else:
+    est = {k: meta_previo[k] for k in ESTACIONES}
+S_AX, S_EL, S_WR = est['S_AX'], est['S_EL'], est['S_WR']
+assert S_WR < S_EL < S_AX < s_tip, (est, s_tip)
+lado = (fm.JOINTS or {}).get('lado') or meta_previo.get('lado') or fm.LADO
+fuente = (fm.JOINTS or {}).get('fuente') or meta_previo.get('fuente') or FUENTE
 
 # Conjuntos de la línea externa (misma regla que fit_measures.measure)
 kp = fm.lm_pos(V0, 'ref_lateral')
@@ -66,6 +78,8 @@ d_back = np.cross(d_out, [0.0, 1.0, 0.0])
 
 meta = dict(
     part=PARTE,
+    lado=lado,
+    fuente=fuente,
     nV=len(V0),
     nVT=len(VT),
     nF=len(F),
@@ -83,6 +97,8 @@ meta = dict(
     mer_n=[len(m[1]) for m in mer],
     dir_outer=d_out.round(6).tolist(),
     dir_back=d_back.round(6).tolist(),
+    lm={k: [int(v[0]), *[float(w) for w in v[1:4]]] for k, v in fm.LM.items()},
+    centre_y=[float(y) for y in fm.CENTRE_Y],
 )
 blobs = [
     ('V0', V0.astype('<f4')),

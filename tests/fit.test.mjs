@@ -84,7 +84,8 @@ test('fuzz (520 entradas, semilla fija): o error legible o malla finita', () => 
 
 // Golden: el USDZ del ejemplo es determinista (ZIP sin fechas). Si cambias el ajuste o el formato a propósito,
 // sustituye GOLDEN_USDZ por el valor «actual» que muestra el fallo.
-const GOLDEN_USDZ = 'fb3f3c7a8d998425f5d970e2592199cbeac7f6c91cbea8b1478a7832e06b6d53';
+// v16: malla base nueva (Human Base Meshes, 20.647 vértices); antes fb3f3c7a… con la malla anterior.
+const GOLDEN_USDZ = '86e7b8307e8343591ebeeb5ac284664497853008a44005ca5ad618edc98fa2ba';
 test('golden: USDZ del ejemplo idéntico byte a byte', async () => {
   const { createHash } = await import('node:crypto');
   const z = K.makeUSDZ(base, fitEj.P, 'brazo_ejemplo', GOLDEN_PNG);
@@ -164,4 +165,49 @@ test('nudillos automático dentro de 15–32 cm, y avisos si el dato parece un a
   assert.match(w({ c_nudillos: 15 }), /ancho/); // 15 < 0,9 × 20 de muñeca
   assert.match(w({ c_nudillos: 32, largo_mano: 12 }), /mano muy ancha/);
   assert.equal(w({ c_nudillos: 21, largo_mano: 19 }), '');
+});
+
+// ---------- malla base (Human Base Meshes, CC0) y registro de partes ----------
+test('meta de la malla base: estaciones ordenadas, lm y centre_y, fuente CC0, tamaños de los blobs', () => {
+  assert.ok(0 < meta.S_WR && meta.S_WR < meta.S_EL && meta.S_EL < meta.S_AX && meta.S_AX < meta.s_tip);
+  assert.ok(Array.isArray(meta.lm.ref_lateral) && meta.lm.ref_lateral.length === 4);
+  assert.equal(meta.centre_y.length, 2);
+  assert.match(meta.fuente, /Human Base Meshes/);
+  assert.match(meta.fuente, /CC0/);
+  assert.equal(meta.lado, 'derecho');
+  assert.equal(base.V0.length, 3 * meta.nV);
+  assert.equal(base.F.length, 3 * meta.nF);
+  assert.equal(base.sv.length, meta.nV);
+  assert.equal(base.C.length, 3 * meta.nC);
+  assert.equal(
+    meta.mer_n.reduce((s, n) => s + n, 0),
+    base.mer.length,
+  );
+});
+
+test('malla base sin ajustar: contornos y cintas en rangos de un adulto', () => {
+  const tp = K.tapeFn(base, base.V0),
+    c = s => K.circAt(base, base.V0, s);
+  const [ax, el, wr] = [tp(meta.S_AX), tp(meta.S_EL), tp(meta.S_WR)];
+  assert.ok(ax > 12 && ax < el && el < wr, `${ax} ${el} ${wr}`);
+  assert.ok(el > 26 && el < 46 && wr - el > 18 && wr - el < 32, `${el} ${wr}`);
+  assert.ok(c(meta.S_WR) > 14 && c(meta.S_WR) < 22, `muñeca ${c(meta.S_WR)}`);
+  assert.ok(c(meta.S_EL) > 22 && c(meta.S_EL) < 36, `codo ${c(meta.S_EL)}`);
+  assert.ok(c(meta.S_AX) > 26 && c(meta.S_AX) < 45, `axila ${c(meta.S_AX)}`);
+  const hg = K.handGuides(base, base.V0);
+  assert.ok(Math.abs(hg.HL - meta.HL0) < 0.5, `mano ${hg.HL} ≠ HL0 ${meta.HL0}`);
+});
+
+test('partes: ?parte= abre una parte activa; desconocida o inactiva → la primera activa', async () => {
+  const { PARTS, partFromQuery } = await import('../js/parts.js');
+  assert.equal(partFromQuery(''), 'brazo_derecho');
+  assert.equal(partFromQuery('?parte=brazo_derecho'), 'brazo_derecho');
+  assert.equal(partFromQuery('?parte=brazo_izquierdo'), 'brazo_derecho'); // aún no activo
+  assert.equal(partFromQuery('?parte=__proto__'), 'brazo_derecho');
+  for (const p of Object.values(PARTS).filter(q => q.activo)) {
+    assert.ok(p.data && p.largos.length && p.contornos.length, p.nombre);
+    assert.ok(fs.existsSync(r(p.data + '.json')) && fs.existsSync(r(p.data + '.bin')), p.data);
+  }
+  // el brazo izquierdo reutiliza los campos del derecho: sólo cambian nombre, malla y «activo»
+  assert.deepEqual(PARTS.brazo_izquierdo.largos, PARTS.brazo_derecho.largos);
 });

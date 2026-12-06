@@ -29,10 +29,13 @@ class LoadBase(unittest.TestCase):
         self.assertEqual(len(fm.V0), json.loads((RAIZ / 'data' / 'brazo_derecho.json').read_text())['nV'])
 
     def test_medidas_plausibles(self):
+        # estaciones del meta (antes fijas: 25,5 / 49,5 / 64,93, que sólo valían para la malla anterior)
+        meta = fm.load_base()[4]
         M = fm.measure(fm.V0)
-        for s, lo, hi in [(25.5, 12, 22), (49.5, 20, 32), (64.93, 24, 40)]:  # muñeca, codo, axila (cm)
-            self.assertTrue(lo < M['circ'](s) < hi, (s, M['circ'](s)))
-        self.assertTrue(0 < M['tape'](64.93) < M['tape'](49.5) < M['tape'](25.5))  # cinta desde el hombro
+        for k, lo, hi in [('S_WR', 12, 22), ('S_EL', 20, 32), ('S_AX', 24, 40)]:  # muñeca, codo, axila (cm)
+            s = meta[k]
+            self.assertTrue(lo < M['circ'](s) < hi, (k, s, M['circ'](s)))
+        self.assertTrue(0 < M['tape'](meta['S_AX']) < M['tape'](meta['S_EL']) < M['tape'](meta['S_WR']))
 
     def test_direcciones_2d(self):
         meta = fm.load_base()[4]

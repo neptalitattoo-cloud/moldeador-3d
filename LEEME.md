@@ -3,7 +3,7 @@
 Web estática (HTML + JS, sin servidor). Escribes las medidas del cliente, pulsas **Moldear** y descargas el brazo en **USDZ** (Procreate 3D, Y arriba, cm) o en **OBJ + MTL + PNG** (zip).
 
 ## Cómo funciona
-1. Malla base: brazo limpio original (49.314 vértices, UV original intacto). La capa base es piel neutra SOLO dentro de las islas UV (silueta del brazo y las manos) con 6 px de sangrado y transparente fuera; o tu propia capa base.
+1. Malla base: brazo derecho derivado de **Human Base Meshes v1.4.1** (Blender Studio, malla «Body Male - Realistic», **CC0 1.0**): cortado por la axila, girado a vertical, tapa en el hombro y UV nuevas (20.647 vértices, 41.290 triángulos, cerrada; 4 islas UV: brazo con la costura por la cara interna, tapa del hombro, dorso y palma de la mano). Ver `vendor/LICENSES.md`. La capa base es piel neutra SOLO dentro de las islas UV (silueta del brazo y las manos) con 6 px de sangrado y transparente fuera; o tu propia capa base.
 2. Largos: se remapea por tramos el eje del brazo (curva PCHIP monótona, nunca pliega) hasta que la cinta medida por la cara externa desde la punta del hombro da hombro→codo y hombro→muñeca exactos.
 3. Contornos: factor radial suave a lo largo del eje (perfil PCHIP entre axila, mitad bíceps, codo, mitad antebrazo y muñeca) con 8 pasadas de corrección densa + 4 de afinado por estaciones.
 4. Mano: largo = 0,79 × antebrazo; contorno nudillos (medida 10, cinta alrededor de la mano sin el pulgar) = máx(1,04 × muñeca; 2,4 × ancho típico), siempre entre 15 y 32 cm; el ancho de la sección se deduce del contorno (contorno ÷ 2,45). Escalado anisótropo en el marco de la mano con transición smoothstep de 0,3 a 3 cm después de la muñeca. Si escribes largo de mano o contorno de nudillos se usan tus valores (v8: la medida 10 es el **contorno** de nudillos, 15–32 cm, cinta alrededor de la mano sin el pulgar; antes era «ancho»). Avisa si el contorno parece un ancho (menor que 0,9 × muñeca) o si la mano sale demasiado ancha para su largo.
@@ -14,10 +14,16 @@ Web estática (HTML + JS, sin servidor). Escribes las medidas del cliente, pulsa
 - `index.html`, `css/`, `js/core.js` (matemáticas, sin DOM), `js/app.js` (interfaz), `js/parts.js` (registro de partes del cuerpo)
 - `data/brazo_derecho.{json,bin}` malla base horneada; `vendor/` three.js r170, OrbitControls, fflate
 - `sw.js` + `manifest.webmanifest`: funciona sin conexión y se puede añadir a la pantalla de inicio
-- `herramientas/web_bake.py` (hornear una parte nueva), `herramientas/web_check.py` (verificación en Python)
+- `herramientas/hbm_bake_blender.py` (corta el brazo de Human Base Meshes en Blender), `herramientas/web_bake.py` (hornear una parte), `herramientas/web_check.py` (verificación en Python)
+
+## Regenerar la malla base
+1. `HBM_BUNDLE=/ruta/human_base_meshes_bundle.blend blender -b --factory-startup --python herramientas/hbm_bake_blender.py -- /tmp/brazo_hbm.obj` (Blender 4.2 LTS; el bundle se descarga de blender.org, no está en el repo). Escribe el OBJ y, al lado, `brazo_hbm.json` con las articulaciones (hombro, codo, muñeca, axila).
+2. `MOLDEADOR_SRC_OBJ=/tmp/brazo_hbm.obj python3 herramientas/web_bake.py` → `data/brazo_derecho.{json,bin}`.
+
+Todo lo que depende de la malla va en el meta horneado: estaciones `S_WR`, `S_EL`, `S_AX` (proyección de las articulaciones sobre la línea central), punto de referencia lateral `lm` (cara más lateral a media altura entre codo y hombro), tramo de la línea central `centre_y`, marco de la mano, direcciones de la vista 2D, `lado` y `fuente`.
 
 ## Añadir otra parte del cuerpo
-Hornear la malla con `web_bake.py` (eje, estaciones, línea externa) y declararla en `js/parts.js`.
+Hornear la malla con `web_bake.py --parte <clave>` (eje, estaciones, línea externa) y declararla en `js/parts.js` (el brazo izquierdo reutiliza los campos del derecho); la app abre `?parte=<clave>`.
 
 ## Guías de medición
 Botón «📏 Mostrar guías de medición» sobre la vista 3D: anillos rosas en cada contorno (4–8), línea por la cara externa para los largos (1–3), línea de la mano (9) y anillo de nudillos (10), con números iguales a los de la ficha. Al tocar un campo se resalta en amarillo su guía y aparece dónde medir. Las guías de tatuajes existentes son azules y tienen su propio interruptor. En la exportación las guías de medición van apagadas; opción para descargarlas como capa PNG aparte.
@@ -96,6 +102,12 @@ Arrastra para mover, pellizca o usa la rueda para hacer zoom y toca dos veces pa
 - **🧽 Borrador suave**: quita o difumina el borde (dureza 0–100 %), para encajar un tatuaje viejo sin un corte duro. El alfa suave se conserva en el recorte, en el 3D, en el sangrado y en el PNG para Procreate.
 - **↩ Deshacer / ↪ Rehacer** (20 pasos), **Restablecer máscara** (vuelve al lazo) y **Ver máscara** (capa roja o tablero).
 - El tamaño se muestra en px, o en mm/cm si has calibrado con «Medir». Dos dedos siguen moviendo y acercando la foto. La caja de tinta (y el alto) se miden sobre la máscara dura (alfa > 0,5), así que el borde suave no ensancha el tatuaje.
+
+## Novedades v16 (malla base nueva, CC0)
+- La malla base es un brazo derecho derivado de **Human Base Meshes v1.4.1** (Blender Studio, CC0 1.0), con licencia verificable (ver `vendor/LICENSES.md`): 20.647 vértices, cerrada, 4 islas UV. Se regenera con `herramientas/hbm_bake_blender.py` (Blender) → `herramientas/web_bake.py`.
+- La cadena de horneado y medida ya no tiene números de la malla anterior: estaciones desde las articulaciones, punto lateral `lm` y tramo de la línea central `centre_y` en el meta. `js/parts.js` permite registrar más partes (p. ej. `brazo_izquierdo`) y la app abre `?parte=<clave>`.
+- La carta de la piel termina arriba en la última rodaja con contorno (en la tapa del hombro las rodajas sólo tocan un lado) y una rodaja suelta de dos capas en la mano ya no corta el alcance hacia el dorso.
+- Medidas de la forma del 8 × 10 con esta malla (peor %): brazo bordes 3,6 y diagonales 7,3; antebrazo bajo 2,1 y 3,9; junto al codo 1,8 y 3,0; deltoides 4,2 y 8,0. El tramo axila → codo es más corto que en la malla anterior y el ejemplo comprime el brazo base (42 → 32 cm de hombro a codo), por eso el brazo y el deltoides se tuercen algo más.
 
 ## Novedades v15 (mejoras del pincel y del borrador)
 - El borrador suave ya no depende de la velocidad del trazo: un pase lento y uno rápido dejan el mismo borde.

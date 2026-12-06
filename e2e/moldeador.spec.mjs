@@ -522,7 +522,7 @@ test('respaldo 2D (?nogl) y alto marcado a mano: mismas medidas de la tinta y ma
   expect(errs).toEqual([]);
 });
 
-test('sangrado WebGL de 20 y 160 px: nada en triángulos ajenos (con control sin plantilla), sí fuera de las islas', async ({
+test('sangrado WebGL de 20 px y uno grande (160–480): nada en triángulos ajenos (con control sin plantilla), sí fuera de las islas', async ({
   page,
   browserName,
 }) => {
@@ -539,11 +539,19 @@ test('sangrado WebGL de 20 y 160 px: nada en triángulos ajenos (con control sin
   expect(s20.pintados).toBe(0);
   expect(s20.sangrado).toBeGreaterThanOrEqual(5);
   // H37: con 20 px la isla ajena más cercana queda fuera de alcance (≈ 6 sangrados) y la prueba pasaría aunque la
-  // plantilla no funcionara: se repite con 160 px, que SÍ llega a otras islas (lo demuestra el control sin plantilla)
-  await page.evaluate(() => window.__sangrado(160));
-  const s = await page.evaluate(() => window.__sangradoInfo(0, 300));
+  // plantilla no funcionara: se repite con un sangrado grande que SÍ llega a otras islas (lo demuestra el control sin
+  // plantilla). v16: con la UV de la malla nueva la isla ajena más cercana a la costura (la tapa del hombro, un disco)
+  // puede quedar a más de 160 px: se usa el primero de 160, 240, 320 y 480 px que tenga triángulos ajenos a su alcance
+  let B = 160,
+    s = null;
+  for (const b of [160, 240, 320, 480]) {
+    B = b;
+    await page.evaluate(px => window.__sangrado(px), b);
+    s = await page.evaluate(() => window.__sangradoInfo(0, 300));
+    if (s.alcance > 0) break;
+  }
   console.log(
-    `e2e sangrado 160 px (${cost.ang}°, ${s.bordes} aristas de borde): ${s.pintados}/${s.n} triángulos ajenos pintados ` +
+    `e2e sangrado ${B} px (${cost.ang}°, ${s.bordes} aristas de borde): ${s.pintados}/${s.n} triángulos ajenos pintados ` +
       `(${s.cerca} a menos de dos sangrados, ${s.otrasIslas} de otras islas); sangrado fuera de las islas en ${s.sangrado}`,
   );
   expect(s.n).toBeGreaterThanOrEqual(200);
@@ -551,17 +559,22 @@ test('sangrado WebGL de 20 y 160 px: nada en triángulos ajenos (con control sin
   // de abajo (sin la plantilla, los mismos triángulos ajenos SÍ se pintan) demuestra que están a su alcance
   expect(s.pintados).toBe(0);
   expect(s.sangrado).toBeGreaterThanOrEqual(5);
-  // control negativo: sin la plantilla de las islas y con los mismos 160 px SÍ se pisan triángulos ajenos, así que
+  // v16: la costura de la malla nueva es un zigzag y las otras islas no siempre quedan enfrente: además de los 300 más
+  // cercanos se miran los triángulos ajenos que caen dentro de las franjas que extruye el sangrado (los que de verdad
+  // están a su alcance); tiene que haber alguno para que el control de abajo tenga sentido
+  expect(s.alcance).toBeGreaterThan(0);
+  // control negativo: sin la plantilla de las islas y con el mismo sangrado SÍ se pisan triángulos ajenos, así que
   // la prueba de arriba puede fallar si la máscara vuelve a romperse
-  await page.evaluate(() => {
+  await page.evaluate(px => {
     window.__sinPlantilla(true);
-    window.__sangrado(160);
-  });
+    window.__sangrado(px);
+  }, B);
   const ctl = await page.evaluate(() => window.__sangradoInfo(0, 300));
   console.log(
-    `e2e sangrado sin plantilla (control): ${ctl.pintados}/${ctl.n} triángulos ajenos pintados; el más cercano a ${ctl.dmin.toFixed(1)} sangrados`,
+    `e2e sangrado sin plantilla (control): ${ctl.pintados}/${ctl.n} triángulos ajenos pintados ` +
+      `(${ctl.alcancePintados}/${ctl.alcance} de los que caen en las franjas del sangrado); el más cercano a ${ctl.dmin.toFixed(1)} sangrados`,
   );
-  expect(ctl.pintados).toBeGreaterThan(0);
+  expect(ctl.alcancePintados).toBeGreaterThan(0);
   await page.evaluate(() => {
     window.__sinPlantilla(false);
     window.__sangrado(6);

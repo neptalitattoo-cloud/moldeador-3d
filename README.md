@@ -63,6 +63,10 @@ Static web tool (Spanish UI) that reshapes a 3D right arm to a client's measurem
 ## v15
 - Eraser no longer depends on stroke speed. Painting auto-switches to the red mask view. Soft edge only expands (does not fade hard brush strokes). A tap no longer clears the lasso. Brush size shows px and mm/cm when a scale is known.
 
+## v16 (new base mesh, CC0)
+- The base right arm is now derived from **Human Base Meshes v1.4.1** (Blender Studio, «Body Male - Realistic», CC0 1.0): cut at the armpit, rotated upright, capped at the shoulder, new UVs (20,647 vertices, 4 UV islands). Regenerate with `herramientas/hbm_bake_blender.py` (Blender) → `herramientas/web_bake.py`.
+- Everything mesh-specific (stations, lateral reference point `lm`, centreline range `centre_y`, hand frame, 2D view directions, `lado`, `fuente`) lives in the baked meta; `js/parts.js` can register more parts (e.g. `brazo_izquierdo`) and the app opens `?parte=<key>`.
+
 ## Run locally
 ```
 python3 -m http.server 8000
@@ -111,7 +115,7 @@ Content-Security-Policy is a `<meta>` in `index.html`; if you edit the importmap
 - `index.html`, `css/app.css`, `js/app.js` (UI), `js/core.js` (fitting math + validation, no DOM), `js/fit-worker.js`, `js/view2d.js`, `js/parts.js` (body-part registry),
   `js/editor.js` (photo editor), `js/foto.js` (colour picking, soft mask, surface chart / decal placement and on-mesh
   measurement, no DOM), `js/decalgl.js` (WebGL2 decal painter with UV-island bleed)
-- `data/brazo_derecho.{json,bin}` baked base mesh (original UVs)
+- `data/brazo_derecho.{json,bin}` baked base mesh: right arm derived from **Human Base Meshes v1.4.1** (Blender Studio, CC0 1.0), 20,647 vertices, closed, 4 UV islands (see `vendor/LICENSES.md`)
 - `vendor/` three.js r170, OrbitControls, fflate
-- `herramientas/` Python helpers (bake a new body part, verify exports; see `herramientas/README.md`, `requirements.txt`)
+- `herramientas/` Python helpers (cut the arm from Human Base Meshes in Blender with `hbm_bake_blender.py`, bake it with `web_bake.py`, verify exports; see `herramientas/README.md`, `requirements.txt`)
 - `tests/` Node tests

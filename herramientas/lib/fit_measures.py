@@ -1,6 +1,8 @@
 # Medición de la malla base (Python, independiente de la web). Sin rutas absolutas:
-# por defecto lee la malla base horneada del repo (data/brazo_derecho.json/.bin);
-# para hornear desde un OBJ fuente, define MOLDEADOR_SRC_OBJ=/ruta/al/brazo.obj antes de importar.
+# por defecto lee la malla base horneada del repo (data/brazo_derecho.json/.bin) y toma de su meta el punto de
+# referencia lateral (lm) y el tramo de la línea central (centre_y); para hornear desde un OBJ fuente, define
+# MOLDEADOR_SRC_OBJ=/ruta/al/brazo.obj antes de importar (si a su lado hay <brazo>.json con las articulaciones,
+# el punto lateral sale de ellas).
 import json
 import os
 import pathlib
@@ -30,40 +32,56 @@ def load_base(data=REPO / 'data' / 'brazo_derecho'):
 
 
 SRC = os.environ.get('MOLDEADOR_SRC_OBJ')
+STEP = 0.25  # cm: paso de la línea central
+# Rango por defecto de la línea central (fracciones del alto de la malla): reproduce el -17..30 de la malla anterior.
+CENTRE_FRAC = (0.25, 0.063)
+
+
+def joints_path(src):
+    """JSON de articulaciones junto al OBJ fuente: <obj sin .obj>.json (hombro, codo, muñeca, axila, lado)."""
+    p = pathlib.Path(src)
+    return p.with_suffix('.json') if p.suffix.lower() == '.obj' else pathlib.Path(f'{p}.json')
+
+
+def load_joints(src):
+    p = joints_path(src)
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def default_centre_y(V):
+    y0, y1 = float(V[:, 1].min()), float(V[:, 1].max())
+    h = y1 - y0
+    return [round(y0 + CENTRE_FRAC[0] * h, 3), round(y1 - CENTRE_FRAC[1] * h, 3)]
+
+
+def lateral_ref(V, F, joints=None, lado='derecho'):
+    """Punto de referencia lateral [cara, w0, w1, w2]: la cara más lateral (x mínima en el brazo derecho, máxima en el
+    izquierdo) a media altura del brazo (entre codo y hombro; sin articulaciones, al 75 % del alto)."""
+    if joints:
+        y_mid = (joints['codo'][1] + joints['hombro'][1]) / 2
+    else:
+        y_mid = V[:, 1].min() + 0.75 * np.ptp(V[:, 1])
+    cen = V[F].mean(1)
+    band = np.abs(cen[:, 1] - y_mid) < 0.5
+    sign = 1 if lado == 'derecho' else -1
+    cand = np.where(band)[0]
+    i = int(cand[np.argmin(sign * cen[cand, 0])])
+    return [i, 1 / 3, 1 / 3, 1 / 3]
+
+
 if SRC:
     V0, VT, F, FT = load_obj(SRC)
+    JOINTS = load_joints(SRC)
+    _META = None
 else:
     V0, VT, F, FT, _META = load_base()
-TEX = 2048
-# Punto de referencia en el UV (px de la textura 2048): cara lateral externa del brazo; fija la «línea externa».
-LM_PX = {'ref_lateral': (617, 297)}
-
-
-def uv_to_bary(px):
-    u = px[0] / TEX
-    v = 1 - px[1] / TEX
-    T = VT[FT]
-    a, b, c = T[:, 0], T[:, 1], T[:, 2]
-    v0 = b - a
-    v1 = c - a
-    v2 = np.array([u, v]) - a
-    d00 = (v0 * v0).sum(1)
-    d01 = (v0 * v1).sum(1)
-    d11 = (v1 * v1).sum(1)
-    d20 = (v2 * v0).sum(1)
-    d21 = (v2 * v1).sum(1)
-    den = d00 * d11 - d01 * d01 + 1e-20
-    l1 = (d11 * d20 - d01 * d21) / den
-    l2 = (d00 * d21 - d01 * d20) / den
-    l0 = 1 - l1 - l2
-    mn = np.minimum(np.minimum(l0, l1), l2)
-    mn[den < 1e-14] = -9
-    i = int(np.argmax(mn))
-    assert mn[i] > -1e-4, mn[i]
-    return i, np.array([l0[i], l1[i], l2[i]])
-
-
-LMB = {k: uv_to_bary(p) for k, p in LM_PX.items()}
+    JOINTS = None
+LADO = (_META or {}).get('lado') or (JOINTS or {}).get('lado') or 'derecho'
+# Puntos de referencia como [cara, w0, w1, w2] (baricéntricas): del meta horneado o, desde el OBJ fuente, por geometría.
+LM = (_META or {}).get('lm') or {'ref_lateral': lateral_ref(V0, F, JOINTS, LADO)}
+LMB = {k: (int(v[0]), np.array(v[1:4], dtype=float)) for k, v in LM.items()}
+# Tramo en y (cm) donde se ajusta la línea central; fuera de él se extrapola en línea recta.
+CENTRE_Y = list((_META or {}).get('centre_y') or default_centre_y(V0))
 
 
 def lm_pos(V, k):
@@ -71,15 +89,27 @@ def lm_pos(V, k):
     return (V[F[i]] * w[:, None]).sum(0)
 
 
-def centreline(V, n_iter=0):
+def centre_y_for(V):
+    """Tramo de la línea central para la malla V: el del meta, llevado proporcionalmente al alto de V (en la malla
+    base es el mismo; en una malla moldeada más corta o más larga sigue cayendo entre la muñeca y el hombro)."""
+    y0, y1 = float(V0[:, 1].min()), float(V0[:, 1].max())
+    v0, v1 = float(V[:, 1].min()), float(V[:, 1].max())
+    if abs(v0 - y0) < 1e-6 and abs(v1 - y1) < 1e-6:
+        return list(CENTRE_Y)
+    k = (v1 - v0) / (y1 - y0)
+    return [v1 - (y1 - c) * k for c in CENTRE_Y]
+
+
+def centreline(V, centre_y=None):
     y = V[:, 1]
-    ys = np.arange(-17, 30.01, 1.0)
+    ya, yb = centre_y or centre_y_for(V)
+    ys = np.arange(ya, yb + 0.01, 1.0)
     Cs = np.array([V[np.abs(y - y0) < 0.3].mean(0) for y0 in ys])
     px = np.polyfit(ys, Cs[:, 0], 3)
     pz = np.polyfit(ys, Cs[:, 2], 3)
 
     def cxz(yy):
-        yc = np.clip(yy, -17, 30)
+        yc = np.clip(yy, ya, yb)
         ex = yy - yc
         dx = np.polyval(np.polyder(px), yc)
         dz = np.polyval(np.polyder(pz), yc)
@@ -90,7 +120,7 @@ def centreline(V, n_iter=0):
     C = np.c_[x, yy, z]
     seg = np.linalg.norm(np.diff(C, axis=0), axis=1)
     s = np.r_[0, np.cumsum(seg)]
-    ss = np.arange(0, s[-1], 0.25)
+    ss = np.arange(0, s[-1], STEP)
     C = np.c_[[np.interp(ss, s, C[:, k]) for k in range(3)]].T
     T = np.gradient(C, axis=0)
     T /= np.linalg.norm(T, axis=1)[:, None]
@@ -98,7 +128,7 @@ def centreline(V, n_iter=0):
 
 
 def project(V, C, T):
-    ss = np.arange(len(C)) * 0.25
+    ss = np.arange(len(C)) * STEP
     idx = cKDTree(C).query(V)[1]
     d = V - C[idx]
     t = (d * T[idx]).sum(1)
@@ -122,7 +152,7 @@ def measure(V, label=''):
         m = np.abs(s_v - s0) < 0.25
         if m.sum() < 10:
             return np.nan
-        j = int(np.clip(round(s0 / 0.25), 0, len(C) - 1))
+        j = int(np.clip(round(s0 / STEP), 0, len(C) - 1))
         t = T[j]
         e1 = np.cross(t, [0, 0, 1.0])
         if np.linalg.norm(e1) < 1e-3:
@@ -139,7 +169,7 @@ def measure(V, label=''):
         m = np.abs(s_v - s0) < 0.3
         if m.sum() < 3:
             continue
-        j = int(np.clip(round(s0 / 0.25), 0, len(C) - 1))
+        j = int(np.clip(round(s0 / STEP), 0, len(C) - 1))
         od = outer_dir - (outer_dir @ T[j]) * T[j]
         od /= np.linalg.norm(od)
         cand = np.where(m)[0]
@@ -168,6 +198,6 @@ def measure(V, label=''):
 def landmarks(V, M):
     C, T = M['C'], M['T']
     out = {}
-    for k in LM_PX:
+    for k in LMB:
         out[k] = float(project(lm_pos(V, k)[None], C, T)[0][0])
     return out

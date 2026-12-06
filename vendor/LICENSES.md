@@ -6,7 +6,22 @@ Los archivos de `vendor/` son copias sin modificar de bibliotecas de terceros, d
 |---|---|---|---|---|
 | `three.module.min.js` | [three.js](https://github.com/mrdoob/three.js) | r170 | MIT | Copyright © 2010-2024 three.js authors |
 | `OrbitControls.js` | [three.js](https://github.com/mrdoob/three.js) (`examples/jsm/controls`) | r170 | MIT | Copyright © 2010-2024 three.js authors |
-| `fflate.js` | [fflate](https://github.com/101arrowz/fflate) | — | MIT | Copyright (c) 2023 Arjun Barrett |
+| `fflate.js` | [fflate](https://github.com/101arrowz/fflate) | — | MIT | Copyright (c) 2026 Arjun Barrett |
+
+## Malla base: `data/brazo_derecho.json` y `data/brazo_derecho.bin`
+
+- **Origen**: «Human Base Meshes» v1.4.1, de Blender Studio y colaboradores; malla «Body Male - Realistic»
+  (objeto `GEO-body_male_realistic`), autor Dan Ulrich.
+- **Licencia**: **CC0 1.0 Universal** (dominio público), https://creativecommons.org/publicdomain/zero/1.0/.
+  La página https://www.blender.org/download/demo-files/ lo indica como «CC0» (actualizada el 20 de enero de 2025) y la
+  metadata del asset dentro del `.blend` dice `CC0`.
+- **Descarga**: https://download.blender.org/demo/asset-bundles/human-base-meshes/human-base-meshes-bundle-v1.4.1.zip
+  (sha256 `811f43accbb31a88266d932f8f5563b2d13586fca0ba2693aad1f5fe582b3515`).
+- **Obra derivada**: `data/brazo_derecho.*` es el brazo derecho de esa malla, cortado por la axila, girado a vertical,
+  con una tapa en el hombro y UV nuevas, horneado con `herramientas/hbm_bake_blender.py` y `herramientas/web_bake.py`.
+  El bundle original no se redistribuye en este repositorio.
+
+CC0 no obliga a citar la fuente; se indica por transparencia.
 
 ## The MIT License
 

@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
-import { zipSync } from '../vendor/fflate.js?v=15';
-import * as K from './core.js?v=15';
-import { PARTS } from './parts.js?v=15';
-import { View2D } from './view2d.js?v=15';
-import { FotoEditor } from './editor.js?v=15';
-import * as FO from './foto.js?v=15';
-import { DecalGL } from './decalgl.js?v=15';
+import { zipSync } from '../vendor/fflate.js?v=16';
+import * as K from './core.js?v=16';
+import { PARTS, partFromQuery } from './parts.js?v=16';
+import { View2D } from './view2d.js?v=16';
+import { FotoEditor } from './editor.js?v=16';
+import * as FO from './foto.js?v=16';
+import { DecalGL } from './decalgl.js?v=16';
 
 // ---------- entorno y utilidades ----------
 const $ = id => document.getElementById(id);
@@ -44,7 +44,8 @@ const PREVIEW_BG = '#b9a99c';
 const TATTOO_BLUE = '#1e7fd8',
   GUIDE_PINK = '#ff3d9a';
 
-const part = PARTS.brazo_derecho;
+const PART_ID = partFromQuery(location.search),
+  part = PARTS[PART_ID];
 let base = null,
   result = null,
   resultKey = null;
@@ -71,6 +72,14 @@ function buildForm() {
     o.disabled = !p.activo;
     sel.add(o);
   }
+  sel.value = PART_ID;
+  sel.onchange = () => {
+    // otra parte = otra malla base: se recarga con ?parte=<clave> (el formulario se rehace con sus campos)
+    if (sel.value === PART_ID || !PARTS[sel.value]?.activo) return;
+    const u = new URL(location.href);
+    u.searchParams.set('parte', sel.value);
+    location.assign(u.href);
+  };
   const mk = (box, list) =>
     list.forEach(([id, lab, ej]) => {
       const [lo, hi] = K.RANGOS[id] || [1, 200];
@@ -1203,13 +1212,14 @@ function buildGuides(P) {
     pWr = merAt(m.S_WR);
   const seg1 = mer(m.S_EL, m.s_tip),
     seg2 = mer(m.S_WR, m.S_EL);
+  const out = m.dir_outer || [-1, 0, 0]; // lado externo (−X en el brazo derecho, +X en el izquierdo)
   const mid = seg => {
     const q = seg[Math.floor(seg.length / 2)];
-    return [q[0] - 4.5, q[1], q[2]];
-  }; // etiqueta al lado de la línea
+    return [q[0] + 4.5 * out[0], q[1], q[2] + 4.5 * out[2]];
+  }; // etiqueta al lado de la línea, por fuera
   addItem('hombro_codo', [tube(seg1, false), ball(pTip), ball(pEl)], mid(seg1));
   addItem('codo_muneca', [tube(seg2, false), ball(pWr)], mid(seg2));
-  addItem('hombro_muneca', [], [pTip[0] + 2.2, pTip[1] + 1.2, pTip[2]]);
+  addItem('hombro_muneca', [], [pTip[0] - 2.2 * out[0], pTip[1] + 1.2, pTip[2] - 2.2 * out[2]]);
   for (const id of ['c_axila', 'c_biceps', 'c_codo', 'c_antebrazo', 'c_muneca']) {
     const R = K.ringLoop(base, P, st.s[id], 0.18);
     if (!R) continue;
@@ -1342,7 +1352,7 @@ let workerInit = null;
 function startWorker(meta, buf) {
   workerInit = [meta, buf];
   try {
-    worker = new Worker(new URL('./fit-worker.js?v=15', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./fit-worker.js?v=16', import.meta.url), { type: 'module' });
   } catch {
     worker = null;
     return;
@@ -1882,8 +1892,10 @@ function init2D() {
     paintTexture();
     return best;
   });
-  // los n centros de triángulos UV que NO son del recorte más cercanos a su sangrado: su alfa debe ser 0 (la plantilla
-  // protege las islas); y puntos a media distancia del sangrado, por fuera de las islas: allí sí debe haber tinta
+  // los n centros de triángulos UV que NO son del recorte más cercanos a su sangrado, y los que caen dentro de alguna de
+  // las franjas que extruye el sangrado (al alcance de verdad, aunque la costura sea un zigzag y las islas no estén
+  // enfrente): su alfa debe ser 0 (la plantilla protege las islas); y puntos a media distancia del sangrado, por fuera
+  // de las islas: allí sí debe haber tinta
   dbg('__sangradoInfo', (i, n = 300) => {
     const dc = decals[i],
       topo = uvTopo(),
@@ -1925,9 +1937,29 @@ function init2D() {
       cand.push([dmin, g[0] / W, g[1] / H, topo.find(FT[f])]);
     }
     cand.sort((p, q) => p[0] - q[0]);
-    const usados = cand.slice(0, n),
-      islas = new Set(tris.map(q => topo.find(q.t[0]))),
+    const islas = new Set(tris.map(q => topo.find(q.t[0]))),
       bpx = (bleedPx * W) / 2048; // px del sangrado a este tamaño
+    // franjas del sangrado (px, v hacia arriba como VT): arista a–b extruida bpx hacia fuera de la isla, con 1 px de margen
+    const franjas = bordes.map(([q, k, k2]) => {
+      const a = [q.q[k][0] * W, q.q[k][1] * H],
+        b = [q.q[k2][0] * W, q.q[k2][1] * H],
+        c = [q.q[3 - k - k2][0] * W, q.q[3 - k - k2][1] * H],
+        e = [b[0] - a[0], b[1] - a[1]],
+        L = Math.hypot(...e) || 1;
+      let nn = [-e[1] / L, e[0] / L];
+      if (nn[0] * (c[0] - a[0]) + nn[1] * (c[1] - a[1]) > 0) nn = [-nn[0], -nn[1]];
+      return { a, t: [e[0] / L, e[1] / L], nn, L };
+    });
+    const enFranja = (x, y) =>
+      franjas.some(({ a, t, nn, L }) => {
+        const dx = x - a[0],
+          dy = y - a[1],
+          along = dx * t[0] + dy * t[1],
+          out = dx * nn[0] + dy * nn[1];
+        return along > 1 && along < L - 1 && out > 1 && out < bpx - 1;
+      });
+    const alcance = cand.filter(p => enFranja(p[1] * W, p[2] * H)),
+      usados = [...new Set([...cand.slice(0, n), ...alcance])];
     let sangrado = 0;
     for (const [q, k, k2] of bordes) {
       // hacia fuera de la isla = lejos del tercer vértice
@@ -1955,6 +1987,8 @@ function init2D() {
       cerca: usados.filter(p => p[0] < 2 * bpx).length, // a menos de dos sangrados (px a este tamaño)
       otrasIslas: usados.filter(p => !islas.has(p[3])).length,
       pintados: usados.filter(p => px[at(p[1], p[2]) + 3] > 0).length,
+      alcance: alcance.length, // triángulos ajenos dentro de las franjas del sangrado
+      alcancePintados: alcance.filter(p => px[at(p[1], p[2]) + 3] > 0).length,
       sangrado,
     };
   });

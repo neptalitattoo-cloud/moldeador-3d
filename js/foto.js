@@ -2,7 +2,7 @@
 //  - promedio robusto de color (cuentagotas)
 //  - borde suave de un recorte (desenfoque de la máscara)
 //  - carta de la superficie del brazo: (cm desde el hombro, cm alrededor del brazo) ↔ UV, para colocar tatuajes
-import { gauss1d, dot, cross, norm } from './core.js?v=15';
+import { gauss1d, dot, cross, norm } from './core.js?v=16';
 
 // ---------- color ----------
 export const hex = (r, g, b) => '#' + [r, g, b].map(x => Math.round(x).toString(16).padStart(2, '0')).join('');
@@ -547,6 +547,7 @@ export const LADOS = { exterior: 0, delante: 90, interior: 180, detras: -90 };
 const TAU = 2 * Math.PI;
 const NB = 72; // sectores por rodaja para medir el contorno real
 const WIN = 2; // rodajas vecinas (±) que se juntan para cada contorno
+const MIN_COVER = 1 / 3; // fracción mínima de sectores con vértices para que una rodaja cuente como contorno
 const HAND_SPREAD = 0.8; // cm: hasta dónde se sigue por el dorso de la mano (antes del pulgar)
 
 /**
@@ -658,15 +659,20 @@ export function surfaceChart(base, P, tape) {
       nW++;
     }
   const thr = Math.max(HAND_SPREAD, 0.25 * (nW ? rW / nW : 0));
+  // se para en la primera rodaja de dos capas seguida de otra igual (una rodaja suelta por encima del umbral es ruido de
+  // una malla poco densa, no el pulgar)
+  const spreadAt = j => {
+    let sp = 0;
+    for (let k = 0; k < 36; k++) if (hi[j * 36 + k] > -1e8) sp = Math.max(sp, hi[j * 36 + k] - lo[j * 36 + k]);
+    return sp;
+  };
   let jLo = jWR;
   for (let j = jWR; j >= sliceOf(sHand); j--) {
-    let spread = 0;
-    for (let k = 0; k < 36; k++) if (hi[j * 36 + k] > -1e8) spread = Math.max(spread, hi[j * 36 + k] - lo[j * 36 + k]);
-    if (spread > thr) break;
+    if (spreadAt(j) > thr && (j - 1 < sliceOf(sHand) || spreadAt(j - 1) > thr)) break;
     jLo = j;
   }
   jLo += WIN; // los contornos de las últimas rodajas juntan vecinas que ya no son de una capa
-  const jHi = sliceOf(sMax - 0.5);
+  let jHi = sliceOf(sMax - 0.5);
   js = js.filter(j => j >= jLo - WIN);
   const Fr = frames(js, 10);
   const hand = Fr.sign; // visto desde fuera con el hombro arriba, la derecha de la imagen es T × normal
@@ -674,7 +680,8 @@ export function surfaceChart(base, P, tape) {
   const jf = new Float32Array(n),
     phi = new Float32Array(n),
     r = new Float32Array(n),
-    valid = new Uint8Array(n);
+    valid = new Uint8Array(n),
+    jv = new Int32Array(n);
   const rs = new Float64Array(nC * NB),
     hs = new Float64Array(nC * NB),
     rc = new Float64Array(nC * NB);
@@ -718,8 +725,22 @@ export function surfaceChart(base, P, tape) {
     rs[j * NB + sec(ph)] += rr;
     hs[j * NB + sec(ph)] += hh;
     rc[j * NB + sec(ph)]++;
+    jv[i] = j;
     valid[i] = j >= jLo && j <= jHi && rr > 0.5 && Number.isFinite(tape(sv[i])) ? 1 : 0;
   }
+  // La rodaja de arriba es la última cuyo contorno (con sus vecinas) cubre al menos MIN_COVER de los sectores: en la
+  // tapa del hombro las rodajas sólo tocan un lado del eje y no dan un contorno (depende de la malla, no de s_tip).
+  const cover = j => {
+    let c = 0;
+    for (let k = 0; k < NB; k++) {
+      let any = 0;
+      for (let q = Math.max(0, j - WIN); q <= Math.min(nC - 1, j + WIN) && !any; q++) any = rc[q * NB + k];
+      if (any) c++;
+    }
+    return c;
+  };
+  while (jHi > jLo + 4 && cover(jHi) < MIN_COVER * NB) jHi--;
+  for (let i = 0; i < n; i++) if (valid[i] && jv[i] > jHi) valid[i] = 0;
   // ----- contorno por rodaja: radio por sector (huecos interpolados, suavizado) → arco acumulado -----
   const phiK = k => -Math.PI + ((k + 0.5) / NB) * TAU;
   const R = new Float64Array(nC * NB),

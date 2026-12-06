@@ -1,6 +1,8 @@
 line-length = 120
 target-version = "py310"
 include = ["herramientas/**/*.py", "tests/**/*.py"]
+# hbm_bake_blender.py se ejecuta dentro de Blender (bpy, mathutils) y no forma parte de la CI.
+extend-exclude = ["herramientas/hbm_bake_blender.py"]
 
 [format]
 quote-style = "single"
