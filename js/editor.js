@@ -24,7 +24,7 @@ import {
   applyCoverage,
   ringFromMask,
   sampleMask,
-} from './foto.js?v=16';
+} from './foto.js?v=17';
 
 const $ = id => document.getElementById(id);
 const MAX_PHOTO = 2048; // px del lado mayor (memoria en iOS)

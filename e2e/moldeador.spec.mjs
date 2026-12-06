@@ -231,6 +231,21 @@ test('descargas OBJ, capas y PNG 2D con contenido correcto', async ({ page }) =>
   expect(o).not.toMatch(/NaN|Infinity/);
   expect(mtl).toMatch(/map_Kd brazo_Ana\.png/);
   expect(tamPNG(zo['brazo_Ana/brazo_Ana.png'])).not.toBeNull();
+  // v17: la piel base se rellena por el contorno de las islas y su sangrado tiene el borde suave (alfa intermedia en una
+  // franja de ≈ 1 px), no la escalera del trazo de 12 px por triángulo
+  await decodificar(page, zo['brazo_Ana/brazo_Ana.png']);
+  const piel = await page.evaluate(() => {
+    const { d } = window.__png;
+    let inter = 0,
+      opaco = 0;
+    for (let i = 3; i < d.length; i += 4) {
+      if (d[i] === 255) opaco++;
+      else if (d[i] > 0) inter++;
+    }
+    return { inter, opaco };
+  });
+  expect(piel.inter).toBeGreaterThan(3000);
+  expect(piel.opaco).toBeGreaterThan(100 * piel.inter);
   expect(Object.keys(zo)).toContain('capas/LEEME_capas.txt');
 
   // Capas PNG: guías de tatuaje y de medición, a la resolución de la textura
@@ -253,6 +268,146 @@ test('descargas OBJ, capas y PNG 2D con contenido correcto', async ({ page }) =>
   const info = await page.evaluate(() => window.__last2D);
   expect(tamPNG(p2.buf)).toEqual([info.w, info.h]);
   expect(p2.buf.length).toBe(info.n);
+  expect(errs).toEqual([]);
+});
+
+// ---------- v17: textura plana y siluetas (contornos limpios) ----------
+// PNG → { w, h, d: RGBA } decodificado en la página (sin fetch: la CSP no deja connect-src a data:)
+async function decodificar(page, buf) {
+  return page.evaluate(async b64 => {
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0)),
+      bm = await createImageBitmap(new Blob([bytes], { type: 'image/png' }), {
+        premultiplyAlpha: 'none',
+        colorSpaceConversion: 'none',
+      }),
+      c = document.createElement('canvas');
+    c.width = bm.width;
+    c.height = bm.height;
+    const g = c.getContext('2d');
+    g.drawImage(bm, 0, 0);
+    window.__png = { w: c.width, h: c.height, d: g.getImageData(0, 0, c.width, c.height).data };
+    return [c.width, c.height];
+  }, buf.toString('base64'));
+}
+// muestras a lo largo del contorno suavizado de cada pieza (el mismo que dibuja la vista), sobre el último PNG
+// decodificado: el píxel del contorno, y a ±1,5 px y a 3 px / 6,75 px hacia fuera (margen / borde de color, a 2048)
+async function perfilContorno(page) {
+  return page.evaluate(() => {
+    const { w: W, h: H, d } = window.__png,
+      base = window.__v2d.api.base,
+      sc = W / 2048,
+      at = (x, y) => {
+        const i = 4 * (Math.floor(y) * W + Math.floor(x));
+        return [d[i], d[i + 1], d[i + 2], d[i + 3]];
+      },
+      r = { borde: 0, inter: 0, dentro: 0, dentroOk: 0, margen: 0, margenOk: 0, aro: 0, aroOk: 0 };
+    for (const l of base._lazosS2048) {
+      const P = l.pts,
+        n = P.length / 2;
+      for (let i = 0; i < n; i += 3) {
+        const j = (i + 1) % n,
+          x0 = P[2 * i] * W,
+          y0 = (1 - P[2 * i + 1]) * H,
+          x1 = P[2 * j] * W,
+          y1 = (1 - P[2 * j + 1]) * H,
+          L = Math.hypot(x1 - x0, y1 - y0);
+        if (L < 1e-6) continue;
+        // la isla queda a la izquierda en (u, v): en la imagen (y hacia abajo), fuera = (−dy, dx)/L
+        const nx = -(y1 - y0) / L,
+          ny = (x1 - x0) / L,
+          px = (k, s) => [x0 + nx * k * s, y0 + ny * k * s];
+        const e = at(x0, y0);
+        r.borde++;
+        if (e[3] > 0 && e[3] < 255) r.inter++;
+        r.dentro++;
+        if (at(...px(-1.5, 1))[3] === 255) r.dentroOk++;
+        r.margen++;
+        if (at(...px(1.5 + 0.5 * sc, 1))[3] === 0 && at(...px(3, sc))[3] === 0) r.margenOk++;
+        r.aro++;
+        if (at(...px(6.75, sc))[3] === 255) r.aroOk++;
+      }
+    }
+    return r;
+  });
+}
+test('PNG 2D (v17): piezas con contorno antialiasado, margen y borde de color, nombres con interruptor; siluetas', async ({
+  page,
+}) => {
+  const errs = vigilarErrores(page);
+  await page.goto(S.url + '?debug');
+  await lista(page);
+  await page.click('#ejemplo');
+  await moldear(page);
+  await page.click('#btn2D');
+  await page.waitForTimeout(800);
+  const bajar = async () => {
+    const [d] = await Promise.all([page.waitForEvent('download'), page.click('#dl2D')]);
+    return fs.readFileSync(await d.path());
+  };
+  await expect(page.locator('#nom2D')).toBeVisible();
+  const con = await bajar();
+  expect(await decodificar(page, con)).toEqual([2048, 2048]);
+  const p = await perfilContorno(page);
+  console.log(`e2e PNG 2D contorno: ${JSON.stringify(p)}`);
+  // antialiasado: el píxel por el que pasa el contorno tiene cobertura parcial (con el borde binario de antes, 0 %)
+  expect(p.inter / p.borde).toBeGreaterThan(0.6); // medido: 0,74 en Chromium, 0,91 en WebKit
+  // sin escalones ni el sangrado de 12 px: opaco 1,5 px dentro, transparente en el margen, y el aro de color fuera
+  expect(p.dentroOk / p.dentro).toBeGreaterThan(0.97);
+  expect(p.margenOk / p.margen).toBeGreaterThan(0.9);
+  expect(p.aroOk / p.aro).toBeGreaterThan(0.85);
+  // nombres: con «Nombres» y sin él, las dos imágenes sólo difieren en la pastilla de cada pieza (texto sobre la piel)
+  await page.evaluate(() => (window.__pngCon = window.__png));
+  await page.click('#nom2D');
+  await expect(page.locator('#nom2D')).toHaveAttribute('aria-pressed', 'false');
+  await decodificar(page, await bajar());
+  const dif = await page.evaluate(() => {
+    const { w: W, h: H, d } = window.__png,
+      c = window.__pngCon.d,
+      islas = window.__v2d.api.base.meta.islas,
+      cajas = islas.map(x => [x.etiqueta[0] * W, (1 - x.etiqueta[1]) * H]),
+      enCaja = (x, y) => cajas.some(([cx, cy]) => Math.abs(x - cx) < 110 && Math.abs(y - cy) < 20),
+      out = islas.map(x => [x.nombre, 0]);
+    let fuera = 0;
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const i = 4 * (y * W + x);
+        if (
+          Math.abs(d[i] - c[i]) +
+            Math.abs(d[i + 1] - c[i + 1]) +
+            Math.abs(d[i + 2] - c[i + 2]) +
+            Math.abs(d[i + 3] - c[i + 3]) <
+          30
+        )
+          continue;
+        const k = cajas.findIndex(([cx, cy]) => Math.abs(x - cx) < 110 && Math.abs(y - cy) < 20);
+        if (k >= 0) out[k][1]++;
+        else if (!enCaja(x, y)) fuera++;
+      }
+    return { out, fuera };
+  });
+  expect(dif.out.map(q => q[0])).toEqual(['Brazo', 'Tapa del hombro', 'Dorso de la mano', 'Palma']);
+  for (const [nombre, n] of dif.out) expect(n, nombre).toBeGreaterThan(200);
+  expect(dif.fuera).toBe(0);
+  // siluetas: lámina con las cuatro vistas, borde de color alrededor y sin el modo «Nombres»
+  await page.click('button[data-m="sil"]');
+  await page.waitForTimeout(800);
+  await expect(page.locator('#nom2D')).toBeHidden();
+  const [sw, sh] = await decodificar(page, await bajar());
+  const info = await page.evaluate(() => window.__last2D);
+  expect([sw, sh]).toEqual([info.w, info.h]);
+  const sil = await page.evaluate(() => {
+    const { d } = window.__png;
+    let aro = 0,
+      inter = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      // borde #d9926c (con su antialiasado sobre blanco)
+      if (Math.abs(d[i] - 0xd9) < 12 && Math.abs(d[i + 1] - 0x92) < 16 && Math.abs(d[i + 2] - 0x6c) < 20) aro++;
+      if (d[i + 3] > 0 && d[i + 3] < 255) inter++;
+    }
+    return { aro, inter };
+  });
+  console.log(`e2e PNG siluetas ${sw}×${sh}: ${sil.aro} px de borde de color`);
+  expect(sil.aro).toBeGreaterThan(5000);
   expect(errs).toEqual([]);
 });
 
@@ -903,6 +1058,57 @@ test.describe('iPhone', () => {
       return [dos.defaultPrevented, uno.defaultPrevented];
     });
     expect(cancelado).toEqual([true, false]);
+  });
+  test('v17: «Textura plana» y «Siluetas» se abren sin errores, nítidas (devicePixelRatio 3) y con contorno', async ({
+    page,
+  }) => {
+    const errs = vigilarErrores(page);
+    await page.goto(S.url + '?debug');
+    await lista(page);
+    await page.click('#ejemplo');
+    await moldear(page);
+    await page.click('#btn2D');
+    await page.waitForTimeout(1000);
+    const tex = await page.evaluate(() => {
+      const v = window.__v2d,
+        r = v.cv.getBoundingClientRect();
+      return { dpr: v.dpr, w: v.cv.width, cssW: r.width, mode: v.mode, piezas: v._paths(...v.layerSize).pieces.length };
+    });
+    expect(tex.dpr).toBe(3);
+    expect(tex.w).toBe(Math.round(tex.cssW * 3));
+    expect(tex.piezas).toBe(4);
+    await page.click('button[data-m="sil"]');
+    await page.waitForTimeout(1500);
+    const sil = await page.evaluate(() => {
+      const v = window.__v2d,
+        c = v.cache.sil;
+      // en el centro de alguna vista hay brazo (no blanco)
+      const g = v.cv.getContext('2d'),
+        px = g.getImageData(0, 0, v.cv.width, v.cv.height).data;
+      let piel = 0;
+      for (let i = 0; i < px.length; i += 4 * 7) if (px[i] < 245 && px[i] > 120 && px[i + 2] < px[i]) piel++;
+      return { k: c.k, w: c.canvas.width, h: c.canvas.height, piel, mode: v.mode };
+    });
+    console.log(`e2e iPhone siluetas: ${JSON.stringify(sil)}`);
+    expect(sil.mode).toBe('sil');
+    expect(sil.w * sil.h).toBeLessThanOrEqual(16e6); // límite de lienzo de iOS
+    expect(sil.piel).toBeGreaterThan(1000);
+    // zoom ×12 (encajadas en el iPhone, s ≈ 0,09) y al soltar: las siluetas se vuelven a pintar con más píxeles por
+    // unidad (no se amplía el bitmap), sin pasar del límite de lienzo
+    await page.evaluate(() => {
+      const v = window.__v2d;
+      v.v.s *= 12;
+      v.draw();
+      v._maybeSharpen();
+    });
+    await page.waitForTimeout(1500);
+    const k2 = await page.evaluate(() => [
+      window.__v2d.cache.sil.k,
+      window.__v2d.cache.sil.canvas.width * window.__v2d.cache.sil.canvas.height,
+    ]);
+    expect(k2[0]).toBeGreaterThan(sil.k);
+    expect(k2[1]).toBeLessThanOrEqual(16e6);
+    expect(errs).toEqual([]);
   });
   test('editor (H38): con el panel de «Recortar» abierto la foto ocupa al menos la mitad del alto visible', async ({
     page,

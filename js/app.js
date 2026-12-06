@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
-import { zipSync } from '../vendor/fflate.js?v=16';
-import * as K from './core.js?v=16';
-import { PARTS, partFromQuery } from './parts.js?v=16';
-import { View2D } from './view2d.js?v=16';
-import { FotoEditor } from './editor.js?v=16';
-import * as FO from './foto.js?v=16';
-import { DecalGL } from './decalgl.js?v=16';
+import { zipSync } from '../vendor/fflate.js?v=17';
+import * as K from './core.js?v=17';
+import { PARTS, partFromQuery } from './parts.js?v=17';
+import { View2D } from './view2d.js?v=17';
+import { FotoEditor } from './editor.js?v=17';
+import * as FO from './foto.js?v=17';
+import { DecalGL } from './decalgl.js?v=17';
 
 // ---------- entorno y utilidades ----------
 const $ = id => document.getElementById(id);
@@ -263,20 +263,17 @@ function baseLayer([W, H] = texSize()) {
     g.drawImage(userImg, 0, 0, W, H);
     return c;
   }
-  const VT = base.VT,
-    FT = base.FT;
+  // v17: relleno por los contornos exactos de las islas (unión de sus triángulos) y sangrado = el mismo contorno trazado
+  // con 2 × BLEED px y uniones redondas: borde suave y antialiasado, sin los dientes del trazo de 12 px por triángulo
   g.beginPath();
-  for (let f = 0; f < FT.length; f += 3) {
-    const a = FT[f],
-      b = FT[f + 1],
-      d = FT[f + 2];
-    g.moveTo(VT[2 * a] * W, (1 - VT[2 * a + 1]) * H);
-    g.lineTo(VT[2 * b] * W, (1 - VT[2 * b + 1]) * H);
-    g.lineTo(VT[2 * d] * W, (1 - VT[2 * d + 1]) * H);
+  for (const l of K.uvLoops(base)) {
+    const P = l.pts;
+    for (let i = 0; i < P.length; i += 2) g[i ? 'lineTo' : 'moveTo'](P[i] * W, (1 - P[i + 1]) * H);
     g.closePath();
   }
   g.fillStyle = g.strokeStyle = skinColor;
   g.lineJoin = 'round';
+  g.lineCap = 'round';
   g.lineWidth = (2 * BLEED * W) / 2048;
   g.fill();
   g.stroke();
@@ -1352,7 +1349,7 @@ let workerInit = null;
 function startWorker(meta, buf) {
   workerInit = [meta, buf];
   try {
-    worker = new Worker(new URL('./fit-worker.js?v=16', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./fit-worker.js?v=17', import.meta.url), { type: 'module' });
   } catch {
     worker = null;
     return;
@@ -1647,6 +1644,7 @@ async function dlCapas() {
 // ---------- vista 2D ----------
 let v2d = null,
   mode2d = false;
+const silMat = new THREE.MeshStandardMaterial({ color: SKIN_NEUTRAL, roughness: 0.75, metalness: 0 });
 function orthoView(d, right, xmin, xmax, ymin, ymax, W, H) {
   // vista ortográfica del brazo ajustado (WebGL), devuelve un canvas
   W = Math.round(W);
@@ -1662,6 +1660,10 @@ function orthoView(d, right, xmin, xmax, ymin, ymax, W, H) {
   const gv = guideGroup.visible,
     sp = sun.position.clone();
   guideGroup.visible = false;
+  // piel lisa: las siluetas son una referencia de forma y medidas; la tinta y las guías azules fundidas en la textura
+  // no se dibujan aquí (se ven en «Textura plana» y en 3D)
+  silMat.color.set(skinColor);
+  scene.overrideMaterial = silMat;
   sun.position
     .copy(D)
     .multiplyScalar(120)
@@ -1675,6 +1677,7 @@ function orthoView(d, right, xmin, xmax, ymin, ymax, W, H) {
   } finally {
     renderer.setRenderTarget(null);
     renderer.setClearColor(0x000000, 0);
+    scene.overrideMaterial = null;
     guideGroup.visible = gv;
     sun.position.copy(sp);
   }
@@ -1751,11 +1754,19 @@ function init2D() {
       return o;
     },
     client: () => $('cliente').value.trim() || 'cliente',
+    skin: () => skinColor,
   });
   const setSub = m => {
     if (m !== 'tex' && moving) setMoving(null);
     v2d.setMode(m);
     document.querySelectorAll('#seg2d button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === m));
+    $('nom2D').hidden = m !== 'tex';
+  };
+  // nombres de las piezas en «Textura plana» (y en su PNG): se pueden ocultar si tapan el dibujo
+  $('nom2D').onclick = () => {
+    const on = !v2d.labels;
+    v2d.setLabels(on);
+    $('nom2D').setAttribute('aria-pressed', on);
   };
   $('btn2D').onclick = () => set2D(!mode2d);
   document.querySelectorAll('#seg2d button').forEach(b => {
@@ -2122,6 +2133,7 @@ function setSkin(hex, save = true) {
     } catch {
       /* modo privado: no se guarda */
     }
+  if (v2d) v2d.invalidate('sil'); // las siluetas se pintan con el tono de piel
   paintTexture();
 }
 function wireFoto() {

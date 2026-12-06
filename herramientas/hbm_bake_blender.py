@@ -66,23 +66,39 @@ M = np.array([-1, 1, 1])
 hombro, codo, muneca, A_, n_ = hombro * M, codo * M, muneca * M, A_ * M, n_ * M
 print('hombro', hombro.round(3), 'codo', codo.round(3), 'muneca', muneca.round(3))
 
+TOP_CUT = float(os.environ.get('HBM_TOP_CUT', '0.05'))  # m sobre el centro del hombro: recorta la cúpula (trapecio)
 bm = bmesh.new(); bm.from_mesh(me)
 bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=Vector(A_), plane_no=Vector(n_), clear_inner=True)
-bm.verts.ensure_lookup_table()
-seen = set(); comps = []
-for v in bm.verts:
-    if v in seen: continue
-    st = [v]; comp = []; seen.add(v)
-    while st:
-        x = st.pop(); comp.append(x)
-        for ed in x.link_edges:
-            y = ed.other_vert(x)
-            if y not in seen: seen.add(y); st.append(y)
-    comps.append(comp)
-comps.sort(key=len)
-for comp in comps[:-1]: bmesh.ops.delete(bm, geom=comp, context='VERTS')
-bm.normal_update()
-# tapa del hombro: rellenar el agujero, dos anillos hacia dentro y abanico
+def quedarse_con_la_mayor(bm):
+    seen = set(); comps = []
+    for v in bm.verts:
+        if v in seen: continue
+        st = [v]; comp = []; seen.add(v)
+        while st:
+            x = st.pop(); comp.append(x)
+            for ed in x.link_edges:
+                y = ed.other_vert(x)
+                if y not in seen: seen.add(y); st.append(y)
+        comps.append(comp)
+    comps.sort(key=len)
+    for comp in comps[:-1]: bmesh.ops.delete(bm, geom=comp, context='VERTS')
+quedarse_con_la_mayor(bm)
+# --- enderezar: girar alrededor del hombro para que hombro→muñeca quede vertical (-Z)
+d0 = unit(muneca - hombro); tgt = np.array([0, 0, -1.0])
+k = unit(np.cross(d0, tgt)); ang = math.acos(np.clip(d0 @ tgt, -1, 1))
+def rot(Q):
+    Qr = Q - hombro; cs, sn = math.cos(ang), math.sin(ang)
+    return hombro + Qr * cs + np.cross(k, Qr) * sn + np.outer(Qr @ k, k) * (1 - cs)
+for v in bm.verts: v.co = Vector(rot(np.array(v.co[:])[None])[0])
+codo_r, muneca_r = rot(codo[None])[0], rot(muneca[None])[0]
+wr_z = muneca_r[2]
+# recorte superior horizontal (quita la cúpula del trapecio; acerca la punta del hombro al acromion)
+if TOP_CUT > 0:
+    bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=Vector(hombro + [0, 0, TOP_CUT]),
+                           plane_no=Vector((0, 0, 1)), clear_outer=True)
+    quedarse_con_la_mayor(bm)
+# --- tapa del hombro: rellenar el agujero, dos anillos hacia dentro y abanico; capa 'tapa' para reconocerla
+capa = bm.faces.layers.int.new('tapa')
 bnd = [e for e in bm.edges if e.is_boundary]
 res = bmesh.ops.holes_fill(bm, edges=bnd, sides=0)
 cap = set(res['faces'])
@@ -92,154 +108,121 @@ for _ in range(2):
 cap = {f for f in cap if f.is_valid}
 r = bmesh.ops.poke(bm, faces=[f for f in cap if len(f.verts) > 4])
 cap = {f for f in cap if f.is_valid} | set(r['faces'])
-# suavizar los vértices interiores de la tapa
+for f in cap: f[capa] = 1
 inner = {v for f in cap for v in f.verts if all(ff in cap for ff in v.link_faces)}
 for _ in range(15):
     new = {v: sum((e.other_vert(v).co for e in v.link_edges), Vector()) / len(v.link_edges) for v in inner}
     for v, co in new.items(): v.co = v.co * 0.5 + co * 0.5
+# --- cortes limpios (aristas reales sobre planos) para las costuras: muñeca y línea medial
+def cortar(co, no):
+    r = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=Vector(co), plane_no=Vector(no))
+    return {e for e in r['geom_cut'] if isinstance(e, bmesh.types.BMEdge)}
+e_mun = cortar(muneca_r, (0, 0, 1))
+e_med = cortar(hombro, (0, 1, 0))  # plano frente/espalda por el eje hombro–muñeca
+bmesh.ops.dissolve_degenerate(bm, dist=2e-5, edges=bm.edges[:])  # astillas de los cortes
 bmesh.ops.triangulate(bm, faces=bm.faces[:], quad_method='BEAUTY', ngon_method='BEAUTY')
-cap_ids = set()
-# reconocer la tapa tras triangular: caras cuyo centro está del lado de la tapa (cerca del plano)
-bm.faces.ensure_lookup_table(); bm.verts.ensure_lookup_table()
-
-# --- enderezar: girar alrededor del hombro para que hombro→muñeca quede vertical (-Z)
-V = np.array([v.co[:] for v in bm.verts])
-d0 = unit(muneca - hombro); tgt = np.array([0, 0, -1.0])
-k = unit(np.cross(d0, tgt)); ang = math.acos(np.clip(d0 @ tgt, -1, 1))
-def rot(Q):
-    Qr = Q - hombro; cs, sn = math.cos(ang), math.sin(ang)
-    return hombro + Qr * cs + np.cross(k, Qr) * sn + np.outer(Qr @ k, k) * (1 - cs)
-V = rot(V); codo_r, muneca_r = rot(codo[None])[0], rot(muneca[None])[0]
-for v, co in zip(bm.verts, V): v.co = Vector(co)
-pl_co, pl_n = rot(A_[None])[0], unit(rot((A_ + n_)[None])[0] - rot(A_[None])[0])
-bm.normal_update()
-# caras de la tapa: todos sus vértices sobre el plano de corte (girado)
-for f in bm.faces:
-    if all(abs((np.array(v.co[:]) - pl_co) @ pl_n) < 0.0015 for v in f.verts): cap_ids.add(f.index)
-
-# --- regiones para las costuras UV
-axis_top = np.array(hombro); 
+bm.faces.ensure_lookup_table(); bm.normal_update()
+me2 = bpy.data.meshes.new('brazo_hbm'); bm.to_mesh(me2)
+nf = len(bm.faces)
 fc = np.array([f.calc_center_median()[:] for f in bm.faces])
-wr_z = muneca_r[2]
-hand = fc[:, 2] < wr_z - 0.005
-# mano: dorso/palma con un plano por el centro de la mano (normal = dirección media de la palma)
-H = fc[hand]; Hc = H.mean(0); X = H - Hc
-w, U = np.linalg.eigh(X.T @ X); pn = U[:, 0]  # menor varianza = grosor de la mano
-side_h = (fc - Hc) @ pn > 0
-# brazo: costura por la cara interna (medial, +X), ángulo alrededor del eje vertical
-cx = np.interp(fc[:, 2], [wr_z, codo_r[2], hombro[2]], [muneca_r[0], codo_r[0], hombro[0]])
-cy = np.interp(fc[:, 2], [wr_z, codo_r[2], hombro[2]], [muneca_r[1], codo_r[1], hombro[1]])
-theta = np.arctan2(-(fc[:, 1] - cy), -(fc[:, 0] - cx))  # 0 = lateral (-X), ±pi = medial (+X); y: frente = -Y
-# mano: dorso/palma según la normal de cada cara frente a pn, suavizado por mayoría de vecinos
-bm.faces.ensure_lookup_table()
 nrm = np.array([f.normal[:] for f in bm.faces])
-lab_h = (nrm @ pn > 0)
+es_tapa = np.array([f[capa] == 1 for f in bm.faces])
 vec = [[g.index for e in f.edges for g in e.link_faces if g is not f] for f in bm.faces]
-for _ in range(8):
-    lab_h = np.array([ (lab_h[i] + sum(lab_h[j] for j in vec[i])) * 2 > (1 + len(vec[i])) for i in range(len(vec))])
-label = np.where(hand, np.where(lab_h, 2, 3), 0)
-for i in cap_ids: label[i] = 4
-def componentes(mask):
-    comp = -np.ones(len(label), int); n = 0
-    for i in np.nonzero(mask)[0]:
-        if comp[i] >= 0: continue
-        st = [i]; comp[i] = n
-        while st:
-            x = st.pop()
-            for j in vec[x]:
-                if mask[j] and comp[j] < 0 and label[j] == label[x]: comp[j] = n; st.append(j)
-        n += 1
-    return comp, n
-# fragmentos pequeños de mano -> a la etiqueta contraria
-for _ in range(4):
-    comp, n = componentes(hand)
-    cambios = 0
-    for c in range(n):
-        m = comp == c
-        if m.sum() < 0.04 * hand.sum():
-            label[m] = 5 - label[m]; cambios += 1
-    if not cambios: break
-for e in bm.edges:
-    lf = e.link_faces
-    e.seam = len(lf) == 2 and label[lf[0].index] != label[lf[1].index]
-# grafo de corte genérico: cada isla queda como un disco; las costuras sobrantes se van a
-# las aristas de mayor peso (brazo: línea medial; mano: el canto entre dorso y palma)
-def peso(e):
-    m = (np.array(e.verts[0].co[:]) + np.array(e.verts[1].co[:])) / 2
-    l = label[e.link_faces[0].index]
-    if l in (2, 3):
-        nn = np.array(e.link_faces[0].normal[:]) + np.array(e.link_faces[1].normal[:])
-        return 1 - abs(unit(nn) @ pn)
-    zc = np.clip(m[2], wr_z, hombro[2])
-    cx = np.interp(zc, [wr_z, codo_r[2], hombro[2]], [muneca_r[0], codo_r[0], hombro[0]])
-    cy = np.interp(zc, [wr_z, codo_r[2], hombro[2]], [muneca_r[1], codo_r[1], hombro[1]])
-    th = math.atan2(-(m[1] - cy), -(m[0] - cx))
-    return ((1 - math.cos(th)) / 2) ** 3
-padre = list(range(len(bm.faces)))
-def raiz(x):
-    while padre[x] != x: padre[x] = padre[padre[x]]; x = padre[x]
-    return x
-inter = [e for e in bm.edges if len(e.link_faces) == 2 and not e.seam]
-inter.sort(key=peso)
-C = set()
-for e in inter:
-    a_, b_ = raiz(e.link_faces[0].index), raiz(e.link_faces[1].index)
-    if a_ != b_: padre[a_] = b_
-    else: C.add(e)
-anclado = {v for e in bm.edges if e.seam or e.is_boundary for v in e.verts}
-grado = {}
-for e in C:
-    for v in e.verts: grado[v] = grado.get(v, 0) + 1
-cola = [v for v, g in grado.items() if g == 1 and v not in anclado]
-while cola:
-    v = cola.pop()
-    if grado.get(v, 0) != 1: continue
-    e = next(x for x in v.link_edges if x in C)
-    C.discard(e)
-    for w_ in e.verts:
-        grado[w_] -= 1
-        if grado[w_] == 1 and w_ not in anclado: cola.append(w_)
-print('aristas de corte añadidas', len(C))
-for e in C: e.seam = True
-bm.faces.ensure_lookup_table()
-isl = [-1] * len(bm.faces); ni = 0
-for f0 in bm.faces:
-    if isl[f0.index] >= 0: continue
-    st = [f0]; isl[f0.index] = ni
-    while st:
-        f = st.pop()
-        for e in f.edges:
-            if e.seam: continue
-            for g in e.link_faces:
-                if isl[g.index] < 0: isl[g.index] = ni; st.append(g)
-    ni += 1
-isl = np.array(isl)
-for i in range(ni):
-    m = isl == i
-    fs = [bm.faces[j] for j in np.nonzero(m)[0]]
-    vs = {v for f in fs for v in f.verts}; es = {e for f in fs for e in f.edges}
-    print('isla', i, 'euler', len(vs) - len(es) + len(fs), 'caras', m.sum(), 'labels', np.unique(label[m]), 'z', fc[m, 2].min().round(3), fc[m, 2].max().round(3))
-print('no-manifold', sum(1 for e in bm.edges if len(e.link_faces) != 2), 'aristas>2', sum(1 for e in bm.edges if len(e.link_faces) > 2), 'verts sueltos', sum(1 for v in bm.verts if not v.link_faces), 'caras', len(bm.faces), 'verts', len(bm.verts))
-import collections
-dup = collections.Counter(tuple(round(c, 7) for c in v.co) for v in bm.verts); print('verts duplicados', sum(1 for k, n in dup.items() if n > 1))
-me2 = bpy.data.meshes.new('brazo_hbm'); bm.to_mesh(me2); bm.free()
-for f in me2.polygons: f.use_smooth = True
+bm.free()
 ob = bpy.data.objects.new('brazo_hbm', me2); bpy.context.scene.collection.objects.link(ob)
 bpy.data.objects.remove(obj)
 while len(me2.uv_layers): me2.uv_layers.remove(me2.uv_layers[0])
-me2.uv_layers.new(name='UV_Moldeador')
-bpy.context.view_layer.objects.active = ob; ob.select_set(True)
-bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_mode(type='FACE')
-bpy.ops.mesh.select_all(action='SELECT')
-bpy.ops.uv.unwrap(method='CONFORMAL', margin=0.004)
-bpy.ops.object.mode_set(mode='OBJECT')
-for i in range(ni):
-    uv = me2.uv_layers['UV_Moldeador']
-    uu = np.array([uv.data[li].uv[:] for p in me2.polygons if isl[p.index] == i for li in p.loop_indices])
-    print('UV isla', i, np.nanmin(uu, 0).round(3), np.nanmax(uu, 0).round(3), 'nan', np.isnan(uu).any(1).sum(), 'big', (np.abs(uu) > 10).any(1).sum())
-ar = np.array([p.area for p in me2.polygons]); print('caras area<1e-10', (ar < 1e-10).sum(), 'min', ar.min())
-bpy.ops.object.mode_set(mode='EDIT')
-bpy.ops.object.mode_set(mode='OBJECT')
+uv = me2.uv_layers.new(name='UV_Moldeador')
+# --- UV explícitas (sin desplegado iterativo):
+#   isla 0 brazo: «manga plana» cilíndrica. v = altura, u = ángulo alrededor del eje × perímetro de la rodaja,
+#     con la costura en la línea medial (+X, el plano frente/espalda que ya es un corte real). Bordes rectos y limpios,
+#     sin cizalla: los anillos son horizontales y el ancho de la tira es el contorno real a cada altura.
+#   isla 1 tapa del hombro: proyección sobre su plano medio.
+#   islas 2/3 mano: dorso y palma proyectados en ortogonal sobre el plano de la mano (silueta reconocible, dedos separados).
+V3 = np.array([v.co[:] for v in me2.vertices])
+tri = np.array([list(p.vertices) for p in me2.polygons])
+mano = fc[:, 2] < wr_z
+label = np.where(es_tapa, 1, np.where(mano, 2, 0))
+Hm = V3[np.unique(tri[mano])]; Hc = Hm.mean(0)
+w_, U_ = np.linalg.eigh((Hm - Hc).T @ (Hm - Hc)); pn = U_[:, 0]
+if pn[0] < 0: pn = -pn  # +X = palma (hacia el cuerpo)
+lab = nrm @ pn > 0
+for _ in range(8):
+    lab = np.array([(lab[i] + sum(lab[j] for j in vec[i])) * 2 > (1 + len(vec[i])) for i in range(nf)])
+label[mano] = np.where(lab[mano], 3, 2)  # 3 = palma, 2 = dorso
+# brazo: centro de cada rodaja (x del centroide; y fija en el plano de la costura) y perímetro suavizado
+brazo_v = np.unique(tri[label == 0]); zb = V3[brazo_v, 2]
+zs = np.arange(zb.min(), zb.max() + 1e-9, 0.005)
+cxs, cys, per, ths = [], [], [], []
+for z0 in zs:
+    m = np.abs(zb - z0) < 0.004; P = V3[brazo_v[m]]
+    cx, cy = P[:, 0].mean(), P[:, 1].mean(); d = P[:, :2] - [cx, cy]
+    ps = P[(np.abs(P[:, 1] - hombro[1]) < 2e-5) & (P[:, 0] > cx)]
+    xs = ps[:, 0].max() if len(ps) else cx + 0.04
+    ths.append(math.atan2(-(hombro[1] - cy), -(xs - cx)))
+    th = np.arctan2(-d[:, 1], -d[:, 0]); r = np.linalg.norm(d, axis=1)
+    b_ = ((th + math.pi) / (2 * math.pi) * 72).astype(int) % 72
+    rb = np.array([r[b_ == k].max() if (b_ == k).any() else np.nan for k in range(72)])
+    ok = np.isfinite(rb); angs = (np.arange(72) + 0.5) / 72 * 2 * math.pi
+    rb = np.interp(angs, angs[ok], rb[ok], period=2 * math.pi)  # perímetro del contorno exterior por sectores
+    Q = np.c_[rb * np.cos(angs), rb * np.sin(angs)]
+    cys.append(cy); cxs.append(cx); per.append(np.linalg.norm(np.diff(np.vstack([Q, Q[:1]]), axis=0), axis=1).sum())
+def suave(a, n=7):
+    a = np.asarray(a); k = np.ones(n) / n; return np.convolve(np.pad(a, n // 2, mode='edge'), k, mode='valid')
+cxs, per, cys = suave(cxs), suave(per), suave(cys)
+ths = np.unwrap(np.array(ths)); ths = suave(ths)
+# eje curvo (centroides de las rodajas): v = longitud de arco hasta el punto más cercano del eje (sigue el codo flexionado)
+EJE = np.c_[suave(suave(cxs, 15), 15), cys, zs]
+arco = np.r_[0, np.cumsum(np.linalg.norm(np.diff(EJE, axis=0), axis=1))]
+def v_eje(P):
+    d = ((P[:, None, :] - EJE[None]) ** 2).sum(2); j = d.argmin(1)
+    j0 = np.clip(j, 0, len(EJE) - 2); t_ = EJE[j0 + 1] - EJE[j0]
+    f = np.clip(((P - EJE[j0]) * t_).sum(1) / (t_ * t_).sum(1), -1, 2)
+    return arco[j0] + f * np.linalg.norm(t_, axis=1)
+# v = distancia por la superficie desde la muñeca (Dijkstra por aristas): sigue el codo flexionado y el olécranon sin
+# aplastar bandas (con v = altura, la parte de atrás del codo, casi horizontal, se comprimía en una franja)
+import heapq
+adj = {}
+for t in tri[label == 0]:
+    for a_, b_ in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+        d_ = float(np.linalg.norm(V3[a_] - V3[b_])); adj.setdefault(a_, {})[b_] = d_; adj.setdefault(b_, {})[a_] = d_
+dist = {i: 0.0 for i in adj if abs(V3[i, 2] - wr_z) < 2e-5}
+hq = [(0.0, i) for i in dist]; heapq.heapify(hq)
+while hq:
+    d_, i = heapq.heappop(hq)
+    if d_ > dist.get(i, 1e9): continue
+    for j, w in adj[i].items():
+        nd = d_ + w
+        if nd < dist.get(j, 1e9): dist[j] = nd; heapq.heappush(hq, (nd, j))
+GEO = np.zeros(len(V3)); GEO[list(dist)] = list(dist.values())
+LU = np.zeros((len(me2.loops), 2))
+for fi, p in enumerate(me2.polygons):
+    L = list(p.loop_indices); P = V3[tri[fi]]
+    if label[fi] == 0:
+        cx = np.interp(P[:, 2], zs, cxs); C = np.interp(P[:, 2], zs, per)
+        # ángulo alrededor del centro real de la rodaja, girado para que la costura (plano medial) quede en ±π
+        cy = np.interp(P[:, 2], zs, cys); ts = np.interp(P[:, 2], zs, ths)
+        phi = (np.arctan2(-(P[:, 1] - cy), -(P[:, 0] - cx)) - ts) % (2 * math.pi)
+        pc = P.mean(0); pcz = pc[2]
+        phc = (math.atan2(-(pc[1] - np.interp(pcz, zs, cys)), -(pc[0] - np.interp(pcz, zs, cxs))) - np.interp(pcz, zs, ths)) % (2 * math.pi)
+        phi = phc + (phi - phc + math.pi) % (2 * math.pi) - math.pi  # cada cara del lado de la costura que le toca
+        th = phi - math.pi  # 0 = lado opuesto a la costura (lateral), ±π = costura medial
+        LU[L] = np.c_[th / (2 * math.pi) * C, GEO[tri[fi]] * 0.94]  # 0,94: las aristas en zigzag alargan ~6 %
+    else:
+        LU[L] = 0  # se rellena por islas abajo
+for lb in (1, 2, 3):
+    fs = np.nonzero(label == lb)[0]
+    if lb == 1:
+        Pc = V3[np.unique(tri[fs])]; c0 = Pc.mean(0); _, Uc = np.linalg.eigh((Pc - c0).T @ (Pc - c0)); nn = Uc[:, 0]
+    else:
+        c0, nn = Hc, (pn if lb == 3 else -pn)
+    e1 = unit(np.cross(nn, [0, 0, 1.0]) if abs(nn[2]) < 0.9 else np.cross(nn, [1.0, 0, 0])); e2 = np.cross(nn, e1)
+    for fi in fs:
+        L = list(me2.polygons[fi].loop_indices); P = V3[tri[fi]] - c0
+        LU[L] = np.c_[P @ e1, P @ e2]
+for d, x in zip(uv.data, LU): d.uv = x
+isl, ni = label, 4
+for i in range(ni): print('isla', i, 'caras', int((isl == i).sum()))
 # --- escribir OBJ en el sistema de la web: Y arriba, cm, centrado en la caja
 V = np.array([v.co[:] for v in me2.vertices])
 W = np.c_[V[:, 0], V[:, 2], -V[:, 1]] * 100.0
@@ -299,4 +282,4 @@ with open(OUT, 'w') as fo:
     for x in W: fo.write('v %.5f %.5f %.5f\n' % tuple(x))
     for t in VT: fo.write('vt %.6f %.6f\n' % t)
     for f, t in zip(FF, FT): fo.write('f ' + ' '.join('%d/%d' % (a + 1, b + 1) for a, b in zip(f, t)) + '\n')
-print('OK', OUT, 'v', len(W), 'vt', len(VT), 'f', len(FF), 'bbox', W.min(0).round(2), W.max(0).round(2), 'cap faces', len(cap_ids))
+print('OK', OUT, 'v', len(W), 'vt', len(VT), 'f', len(FF), 'bbox', W.min(0).round(2), W.max(0).round(2))

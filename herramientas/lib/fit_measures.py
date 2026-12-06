@@ -71,6 +71,9 @@ def lateral_ref(V, F, joints=None, lado='derecho'):
 
 if SRC:
     V0, VT, F, FT = load_obj(SRC)
+    # con la precisión del .bin (float32): hornear desde el OBJ y medir la malla del repo dan lo mismo (con cortes por
+    # planos hay anillos de vértices a la misma altura y un redondeo distinto los pasaría de una rodaja a otra)
+    V0, VT = V0.astype(np.float32).astype(np.float64), VT.astype(np.float32).astype(np.float64)
     JOINTS = load_joints(SRC)
     _META = None
 else:

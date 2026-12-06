@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as K from '../js/core.js';
+// v17: pruebas de los contornos UV (se importan aquí para que corran con `npm test` y en la CI sin tocar su lista)
+import './contornos.test.mjs';
 
 const r = p => new URL('../' + p, import.meta.url);
 const meta = JSON.parse(fs.readFileSync(r('data/brazo_derecho.json')));
@@ -85,7 +87,8 @@ test('fuzz (520 entradas, semilla fija): o error legible o malla finita', () => 
 // Golden: el USDZ del ejemplo es determinista (ZIP sin fechas). Si cambias el ajuste o el formato a propósito,
 // sustituye GOLDEN_USDZ por el valor «actual» que muestra el fallo.
 // v16: malla base nueva (Human Base Meshes, 20.647 vértices); antes fb3f3c7a… con la malla anterior.
-const GOLDEN_USDZ = '86e7b8307e8343591ebeeb5ac284664497853008a44005ca5ad618edc98fa2ba';
+// v17: malla con recorte superior y UV nuevas (21.146 vértices), st/vt con 6 decimales; antes 86e7b830…
+const GOLDEN_USDZ = 'ec3723ded3d6d6d95a06c207a4d88a939f876b401c1e76ef1288e233e7d132dd';
 test('golden: USDZ del ejemplo idéntico byte a byte', async () => {
   const { createHash } = await import('node:crypto');
   const z = K.makeUSDZ(base, fitEj.P, 'brazo_ejemplo', GOLDEN_PNG);

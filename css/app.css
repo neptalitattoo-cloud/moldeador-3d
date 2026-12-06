@@ -704,3 +704,6 @@ html.editing body {
 .ed-stage canvas[data-paint] {
   cursor: none;
 }
+#nom2D[hidden] {
+  display: none;
+}

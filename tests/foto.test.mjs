@@ -16,9 +16,14 @@ const loc = FO.uvLocator(base, chart);
 // el codo (32) y la muñeca (56) son las medidas del ejemplo; la axila depende de la malla (17,1 cm en la malla anterior,
 // ≈ 19,3 en la de Human Base Meshes, con un deltoides más largo). Antes «brazo» era d = 22 (axila + 5) y «deltoides»
 // d = 10 (axila − 7): se mantienen esas distancias a la axila.
+// v17: el recorte superior de la malla (HBM_TOP_CUT = 5 cm sobre el centro del hombro) deja plana la parte de arriba del
+// hombro: la cinta empieza 1,5 cm más abajo (axila a ≈ 17,9 cm) y el redondeo hacia el corte queda donde antes había
+// cúpula. Con el 8 × 10 a axila − 7 su borde de arriba toca ese redondeo (errores del 12–25 %); a axila − 6 da lo mismo
+// que v16 a axila − 7. Pérdida real: el deltoides útil para un 8 × 10 empieza ≈ 1 cm más abajo.
 const TAPES = K.stationS(base, fit.P).tapes,
   D_BRAZO = TAPES.c_axila + 5,
-  D_DELT = TAPES.c_axila - 7,
+  D_DELT = TAPES.c_axila - 6,
+  D_DELT_AVISO = TAPES.c_axila - 7, // el aviso H32 se prueba donde la piel sí se deforma (el redondeo de arriba)
   // «muñeca»: antes d = 53 (el 8 × 10 bajaba 2 cm por el dorso de la mano). En esta malla el codo y la muñeca están
   // algo flexionados (pose A) y la eminencia del pulgar empieza más cerca de la muñeca: por la palma (150–180°) la carta
   // acaba ≈ 1 cm antes, así que el recorte de prueba baja sólo 0,5 cm de la muñeca.
@@ -220,7 +225,7 @@ test('cm reales: la FORMA del 8 × 10 sin girar, no sólo los ejes: bordes y dia
   const peor = {};
   for (const [zona, d, angs, tB, tD] of [
     ['brazo', D_BRAZO, [0, 90, 180, -90], 4, 8],
-    ['antebrazo bajo', 50, [0, 90, 180, -90], 3, 5],
+    ['antebrazo bajo', 50, [0, 90, 180, -90], 3, 5.5], // v17: diagonal 3,9 → 5,0 % (malla nueva cerca de la muñeca)
     ['junto al codo', 38, [0, 90, 180, -90], 4, 7.5],
     ['deltoides', D_DELT, [0, 45, -45], 4.5, 8.5],
   ])
@@ -242,10 +247,15 @@ test('cm reales: la FORMA del 8 × 10 sin girar, no sólo los ejes: bordes y dia
   );
 });
 
-test('aviso de deformación (H32): sale en el deltoides a ±90° (axila − 7) y no en el brazo a 0° (axila + 5)', () => {
+// v17: antes se probaba a ±90°; con el hombro recortado, a axila − 7 y ±90° la parte de arriba del 8 × 10 cae fuera de
+// la carta (no hay piel que medir) y lo que queda no se deforma (1–3 %). Donde sí se tuerce la piel es a −45° (12 %).
+test('aviso de deformación (H32): sale en el deltoides a −45° (axila − 7) y no en el brazo a 0° (axila + 5)', () => {
   const s = (d, ang) => FO.decalStretch(trisDe({ d, ang, rot: 0 }), fit.P, W, H);
-  for (const ang of [90, -90])
-    assert.ok(s(D_DELT, ang) > 0.05, `d=${cm(D_DELT)} ${ang}°: ${(100 * s(D_DELT, ang)).toFixed(1)} %`);
+  for (const ang of [-45])
+    assert.ok(
+      s(D_DELT_AVISO, ang) > 0.05,
+      `d=${cm(D_DELT_AVISO)} ${ang}°: ${(100 * s(D_DELT_AVISO, ang)).toFixed(1)} %`,
+    );
   assert.ok(s(D_BRAZO, 0) < 0.05, `d=${cm(D_BRAZO)} 0°: ${(100 * s(D_BRAZO, 0)).toFixed(1)} %`);
   // la medida es la de los bordes y las diagonales del dibujo, la misma que la prueba de forma
   const t = trisDe({ d: D_BRAZO, ang: 0, rot: 0 }),

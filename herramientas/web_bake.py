@@ -12,6 +12,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / 'lib'))
 import fit_measures as fm  # noqa: E402
 import hand_measure as hm  # noqa: E402
 import numpy as np  # noqa: E402
+import uvfix  # noqa: E402
 
 PARTE = sys.argv[sys.argv.index('--parte') + 1] if '--parte' in sys.argv else 'brazo_derecho'
 CENTRE_STEP = fm.STEP  # cm: paso de la línea central (C, T)
@@ -28,6 +29,17 @@ previo = fm.REPO / 'data' / f'{PARTE}.json'
 meta_previo = json.loads(previo.read_text()) if previo.exists() else {}
 
 V0, VT, F, FT = fm.V0, fm.VT, fm.F, fm.FT
+# UV desde el OBJ fuente: astillas soldadas a su isla, borde del brazo alisado y triángulos invertidos desenredados (las
+# proyecciones planas de Blender pliegan los cantos de los dedos, el borde de la tapa y la axila). La malla del repo ya
+# está reparada: se rehornea tal cual (mismos bytes) y sólo se comprueba.
+if fm.SRC:
+    VT, FT, uv_inf = uvfix.reparar(V0, F, VT, FT)
+else:
+    uv_inf = dict(inicial=0, fusionadas=0, alisado_px=0, invertidos=int((uvfix.det_uv(VT, FT) <= 0).sum()))
+    uv_inf['final'] = uv_inf['invertidos']
+if uv_inf['final']:
+    sys.exit(f'UV sin reparar: {uv_inf}')
+ISLAS = uvfix.nombrar_islas(V0, F, VT, FT)
 M = fm.measure(V0)
 C, T, ss = M['C'], M['T'], M['ss']
 s_v, off = M['s_v'], M['off']
@@ -99,6 +111,8 @@ meta = dict(
     dir_back=d_back.round(6).tolist(),
     lm={k: [int(v[0]), *[float(w) for w in v[1:4]]] for k, v in fm.LM.items()},
     centre_y=[float(y) for y in fm.CENTRE_Y],
+    islas=ISLAS,
+    uv_invertidos=uv_inf['invertidos'],
 )
 blobs = [
     ('V0', V0.astype('<f4')),
@@ -120,6 +134,7 @@ for k, arr in blobs:
 out.mkdir(parents=True, exist_ok=True)
 (out / f'{PARTE}.bin').write_bytes(buf)
 (out / f'{PARTE}.json').write_text(json.dumps(meta))
+print('UV:', {k: v for k, v in uv_inf.items() if k != 'pasos'}, [(x['nombre'], x['caras']) for x in ISLAS])
 print(
     f'{len(buf) / 1e6:.2f} MB  HL0 {HL0:.3f}  mer {len(mer)}  cintas base codo/muñeca/axila',
     M['tape'](S_EL),

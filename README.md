@@ -3,11 +3,11 @@
 Static web tool (Spanish UI) that reshapes a 3D right arm to a client's measurements and exports it for **Procreate 3D** (iPad/iPhone).
 
 - Enter the measurements (cm) → **Moldear** → download **USDZ** (Y up, cm) or **OBJ + MTL + PNG**.
-- Skin base layer is painted only inside the arm/hand UV islands (transparent outside).
+- Skin base layer is painted only inside the arm/hand UV islands (filled by their outlines, soft 6 px bleed, transparent outside).
 - «Tatuajes existentes» are guide rings only: «Borde de arriba» is the tattoo's top edge and «Largo» its length along the arm toward the wrist (labelled «Ancho» before v12 and «Desde hombro» before v13; the number keeps the same meaning), so the two blue rings sit at top and top + length. Photo cut-outs use the tattoo's «Centro» instead (see below); every row and card shows «arriba X · abajo Y cm» and the summary uses the same numbers.
 - Tattoo layer, tattoo-marker guides and measurement guides are exported as separate PNG layers (Procreate imports one base layer per model).
 - **📏 Mostrar guías de medición**: pink rings/lines on the 3D preview showing where each field is measured; focusing a field highlights its guide.
-- **🗺️ Ver en 2D**: flat UV texture view (skin + tattoo layer + guides + UV island outlines) or orthographic silhouettes of the fitted arm (outer/front/inner/back) with numbered measurements in cm and a 10 cm scale bar; pinch/drag zoom and pan; «Descargar PNG 2D» exports the current 2D view in high resolution.
+- **🗺️ Ver en 2D**: flat UV texture view (each UV piece clipped to its smooth vector outline, with a coloured border, a small gap, a soft shadow and its name — toggle «🏷️ Nombres» — plus skin, tattoo layer and guides) or orthographic silhouettes of the fitted arm (outer/front/inner/back) with numbered measurements in cm and a 10 cm scale bar; pinch/drag zoom and pan; «Descargar PNG 2D» exports the current 2D view in high resolution.
 - **Foto del brazo** (📷 *Hacer foto* / 🖼️ *Elegir foto*): an on-device editor (touch + mouse) with
   **💧 Cuentagotas** (averages a small circle of skin, ignoring pores/highlights/shadows; loupe; «Usar este tono» sets the
   skin colour of the whole model, kept for this browser session only — the next client starts neutral), **✂️ Recortar** (lasso around each tattoo, soft-edge slider,
@@ -66,6 +66,13 @@ Static web tool (Spanish UI) that reshapes a 3D right arm to a client's measurem
 ## v16 (new base mesh, CC0)
 - The base right arm is now derived from **Human Base Meshes v1.4.1** (Blender Studio, «Body Male - Realistic», CC0 1.0): cut at the armpit, rotated upright, capped at the shoulder, new UVs (20,647 vertices, 4 UV islands). Regenerate with `herramientas/hbm_bake_blender.py` (Blender) → `herramientas/web_bake.py`.
 - Everything mesh-specific (stations, lateral reference point `lm`, centreline range `centre_y`, hand frame, 2D view directions, `lado`, `fuente`) lives in the baked meta; `js/parts.js` can register more parts (e.g. `brazo_izquierdo`) and the app opens `?parte=<key>`.
+
+## v17 (readable UVs, clean flat view and silhouettes)
+- **New UV atlas** (not compatible with v16 textures): the arm is a flat sleeve (height = surface distance from the wrist, width = real girth) with a straight medial seam; shoulder cap in its plane; back of hand and palm projected on the hand plane. `web_bake.py` + `herramientas/lib/uvfix.py` weld a stray 6-triangle sliver, smooth the island borders (corners kept) and untangle the folded triangles: **0 inverted UV triangles**, simple outlines, ≥ 54 px between islands at 2048. The meta lists the `islas` (name, box, label point).
+- **v16 projects**: a tattoo PNG / custom base layer painted on the v16 texture (or a painted v16 USDZ/OBJ) does not fit the new UVs; re-place the cut-outs in the app (they are stored in cm on the arm) or repaint. Nothing UV-dependent is stored in the browser.
+- Flat view and its PNG: one antialiased path per island (≤ 0.9 px from the true border at 2048), redrawn as vectors when zooming; skin base filled by those outlines with a soft 6 px bleed (no more 12 px per-triangle stroke teeth).
+- Silhouettes: plain skin (no fused ink/guides), rendered at devicePixelRatio × zoom (16 MP cap for iOS), no facets without WebGL, same border/shadow; same in the PNG.
+- OBJ/USDA UVs are written with 6 decimals. 8 × 10 shape accuracy: arm 3.5/7.3 %, lower forearm 2.7/5.0 %, near the elbow 1.1/1.7 %, deltoid 4.3/7.9 % one cm lower than before (the 5 cm shoulder top cut flattens the top of the shoulder: real loss, loosen `HBM_TOP_CUT` next time).
 
 ## Run locally
 ```

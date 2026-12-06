@@ -241,6 +241,216 @@ export function loadBase(meta, buffer) {
   }
   return base;
 }
+// ---------- islas UV (componentes conexos de FT) ----------
+// Isla de cada cara, en el orden de meta.islas (Brazo, Tapa del hombro, Dorso de la mano, Palma: los nombra el horneado
+// por geometría); sin meta.islas, por orden de aparición. Se calcula una vez por malla base.
+export function uvIslands(base) {
+  if (base._islas) return base._islas;
+  const FT = base.FT,
+    nVT = base.meta.nVT,
+    par = new Int32Array(nVT).map((_, i) => i);
+  const find = x => {
+    while (par[x] !== x) x = par[x] = par[par[x]];
+    return x;
+  };
+  for (let f = 0; f < FT.length; f += 3) {
+    const a = find(FT[f]);
+    par[find(FT[f + 1])] = a;
+    par[find(FT[f + 2])] = find(FT[f]);
+  }
+  const nF = FT.length / 3,
+    face = new Int32Array(nF),
+    id = new Map(),
+    info = base.meta.islas || [];
+  info.forEach((isla, k) => id.set(find(FT[3 * isla.cara]), k));
+  for (let f = 0; f < nF; f++) {
+    const r = find(FT[3 * f]);
+    if (!id.has(r)) id.set(r, id.size);
+    face[f] = id.get(r);
+  }
+  return (base._islas = { face, n: id.size, info, find });
+}
+// Vértices 3D que sólo están en caras de la isla `clave` (p. ej. el interior de la tapa del hombro, que no es piel del
+// brazo: la carta de los recortes no la usa). Sin meta.islas, ninguno.
+export function verticesOnlyIn(base, clave) {
+  const { face, info } = uvIslands(base),
+    k = info.findIndex(x => x.clave === clave),
+    F = base.F,
+    out = new Uint8Array(base.meta.nV);
+  if (k < 0) return out;
+  for (let i = 0; i < F.length; i++) out[F[i]] = 1;
+  for (let f = 0; f < face.length; f++) if (face[f] !== k) for (let q = 0; q < 3; q++) out[F[3 * f + q]] = 0;
+  return out;
+}
+// ---------- contornos de las islas UV (vista 2D «Textura plana», piel base y pruebas) ----------
+// Lazos cerrados del borde UV (aristas de una sola cara), uno por isla, orientados como sus caras (la isla a la
+// izquierda, antihorario en u, v). [{ isla, idx: índices UV en orden, pts: Float64Array [u0, v0, u1, v1, …] }]
+export function uvLoops(base) {
+  if (base._lazos) return base._lazos;
+  const FT = base.FT,
+    VT = base.VT,
+    nVT = base.meta.nVT,
+    cnt = new Map();
+  for (let f = 0; f < FT.length; f += 3)
+    for (let k = 0; k < 3; k++) {
+      const a = FT[f + k],
+        b = FT[f + ((k + 1) % 3)],
+        key = Math.min(a, b) * nVT + Math.max(a, b);
+      cnt.set(key, (cnt.get(key) || 0) + 1);
+    }
+  const next = new Int32Array(nVT).fill(-1);
+  for (let f = 0; f < FT.length; f += 3)
+    for (let k = 0; k < 3; k++) {
+      const a = FT[f + k],
+        b = FT[f + ((k + 1) % 3)];
+      if (cnt.get(Math.min(a, b) * nVT + Math.max(a, b)) !== 1) continue;
+      if (next[a] >= 0) throw new Error(`Borde UV no simple en ${a}`);
+      next[a] = b;
+    }
+  const isla = new Int32Array(nVT).fill(-1),
+    { face } = uvIslands(base);
+  for (let f = 0; f < FT.length; f += 3) for (let k = 0; k < 3; k++) isla[FT[f + k]] = face[f / 3];
+  const seen = new Uint8Array(nVT),
+    out = [];
+  for (let a0 = 0; a0 < nVT; a0++) {
+    if (next[a0] < 0 || seen[a0]) continue;
+    const idx = [];
+    let a = a0;
+    while (!seen[a]) {
+      seen[a] = 1;
+      idx.push(a);
+      a = next[a];
+      if (a < 0) throw new Error('Borde UV abierto');
+    }
+    const pts = new Float64Array(2 * idx.length);
+    idx.forEach((i, k) => {
+      pts[2 * k] = VT[2 * i];
+      pts[2 * k + 1] = VT[2 * i + 1];
+    });
+    out.push({ isla: isla[a0], idx: Int32Array.from(idx), pts });
+  }
+  return (base._lazos = out);
+}
+// Suavizado de Chaikin con el corte de cada esquina acotado: en cada pasada se corta a min(1/4 del tramo, cuts[p])
+// (unidades de pts). Cada pasada se separa como mucho cuts[p] de la anterior, así que el total queda a ≤ Σ cuts de la
+// frontera real (con [0,55, 0,35] px a 2048: ≤ 0,9 px). Las esquinas verdaderas se quedan casi como están.
+export function smoothLoop(pts, cuts) {
+  let P = pts;
+  for (const cut of cuts) {
+    const n = P.length / 2,
+      Q = new Float64Array(4 * n);
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n,
+        ax = P[2 * i],
+        ay = P[2 * i + 1],
+        bx = P[2 * j],
+        by = P[2 * j + 1],
+        L = Math.hypot(bx - ax, by - ay),
+        t = L > 0 ? Math.min(0.25, cut / L) : 0;
+      Q[4 * i] = ax + (bx - ax) * t;
+      Q[4 * i + 1] = ay + (by - ay) * t;
+      Q[4 * i + 2] = bx + (ax - bx) * t;
+      Q[4 * i + 3] = by + (ay - by) * t;
+    }
+    P = Q;
+  }
+  return P;
+}
+// Contornos suavizados de las islas para dibujar a `size` px: ≤ 0,9 px de la frontera real a ese tamaño (2048 por defecto)
+export const CONTOUR_CUTS_PX = [0.55, 0.35];
+export function smoothUVLoops(base, size = 2048) {
+  const key = `_lazosS${size}`;
+  if (base[key]) return base[key];
+  return (base[key] = uvLoops(base).map(l => ({
+    ...l,
+    pts: smoothLoop(
+      l.pts,
+      CONTOUR_CUTS_PX.map(c => c / size),
+    ),
+  })));
+}
+// Distancia máxima de los puntos de A (cerrado, plano [x, y, …]) al polígono cerrado B (mismas unidades). Para las
+// pruebas de los contornos: un barrido simple por tramos con rejilla.
+export function maxDistToLoop(A, B) {
+  const n = B.length / 2;
+  let x0 = Infinity,
+    y0 = Infinity,
+    x1 = -Infinity,
+    y1 = -Infinity,
+    len = 0;
+  for (let i = 0; i < n; i++) {
+    x0 = Math.min(x0, B[2 * i]);
+    y0 = Math.min(y0, B[2 * i + 1]);
+    x1 = Math.max(x1, B[2 * i]);
+    y1 = Math.max(y1, B[2 * i + 1]);
+    const j = (i + 1) % n;
+    len = Math.max(len, Math.hypot(B[2 * j] - B[2 * i], B[2 * j + 1] - B[2 * i + 1]));
+  }
+  const cell = Math.max(len, (x1 - x0 + y1 - y0) / 200) || 1,
+    grid = new Map(),
+    key = (cx, cy) => cx * 100003 + cy;
+  for (let i = 0; i < n; i++) {
+    const cx = Math.floor((B[2 * i] - x0) / cell),
+      cy = Math.floor((B[2 * i + 1] - y0) / cell),
+      k = key(cx, cy);
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(i);
+  }
+  let worst = 0;
+  for (let p = 0; p < A.length / 2; p++) {
+    const px = A[2 * p],
+      py = A[2 * p + 1];
+    let best = Infinity;
+    for (let r = 1; r < 50 && best === Infinity; r++) {
+      const cx = Math.floor((px - x0) / cell),
+        cy = Math.floor((py - y0) / cell);
+      for (let dx = -r; dx <= r; dx++)
+        for (let dy = -r; dy <= r; dy++)
+          for (const i of grid.get(key(cx + dx, cy + dy)) || [])
+            for (const s of [i, (i - 1 + n) % n]) {
+              const t = (s + 1) % n,
+                ax = B[2 * s],
+                ay = B[2 * s + 1],
+                ex = B[2 * t] - ax,
+                ey = B[2 * t + 1] - ay,
+                l2 = ex * ex + ey * ey,
+                u = l2 ? Math.max(0, Math.min(1, ((px - ax) * ex + (py - ay) * ey) / l2)) : 0;
+              best = Math.min(best, Math.hypot(px - ax - u * ex, py - ay - u * ey));
+            }
+    }
+    worst = Math.max(worst, best);
+  }
+  return worst;
+}
+// Pares de tramos no contiguos que se cruzan en el polígono cerrado P (plano [x, y, …]); barrido en x.
+export function loopCrossings(P) {
+  const n = P.length / 2,
+    segs = [];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    segs.push([Math.min(P[2 * i], P[2 * j]), Math.max(P[2 * i], P[2 * j]), i]);
+  }
+  segs.sort((a, b) => a[0] - b[0]);
+  const side = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  let cruces = 0;
+  for (let a = 0; a < n; a++) {
+    const [, hi, i] = segs[a],
+      i2 = (i + 1) % n;
+    for (let b = a + 1; b < n && segs[b][0] <= hi; b++) {
+      const j = segs[b][2],
+        j2 = (j + 1) % n;
+      if (j === i2 || i === j2) continue;
+      const [ax, ay, bx, by] = [P[2 * i], P[2 * i + 1], P[2 * i2], P[2 * i2 + 1]],
+        [cx, cy, dx, dy] = [P[2 * j], P[2 * j + 1], P[2 * j2], P[2 * j2 + 1]];
+      if (
+        side(ax, ay, bx, by, cx, cy) * side(ax, ay, bx, by, dx, dy) < 0 &&
+        side(cx, cy, dx, dy, ax, ay) * side(cx, cy, dx, dy, bx, by) < 0
+      )
+        cruces++;
+    }
+  }
+  return cruces;
+}
 function slab(base, s0, hw) {
   // vertex indices with |sv-s0|<hw
   const a = base.svSorted;
@@ -696,12 +906,15 @@ export function vertexNormals(base, P) {
   return N;
 }
 const fx = x => (Math.round(x * 1e4) / 1e4).toString();
+// UV con 6 decimales (0,002 px a 2048): con 4, 43 triángulos UV finos de la malla v17 (cortes por planos) quedaban con
+// área nula o invertidos en el OBJ y el USDA (la auditoría de v16 ya vio uno)
+const fxUV = x => (Math.round(x * 1e6) / 1e6).toString();
 export function makeOBJ(base, P, name, mtlName, texName) {
   assertFinite(P, 'OBJ');
   const L = [`# Moldeador — ${name} (cm, Y arriba)`, `mtllib ${mtlName}`, `o ${name}`];
   for (let i = 0; i < P.length; i += 3) L.push(`v ${fx(P[i])} ${fx(P[i + 1])} ${fx(P[i + 2])}`);
   const VT = base.VT;
-  for (let i = 0; i < VT.length; i += 2) L.push(`vt ${fx(VT[i])} ${fx(VT[i + 1])}`);
+  for (let i = 0; i < VT.length; i += 2) L.push(`vt ${fxUV(VT[i])} ${fxUV(VT[i + 1])}`);
   L.push('usemtl piel', 's 1');
   const F = base.F,
     FT = base.FT;
@@ -717,9 +930,9 @@ export function makeUSDA(base, P, rawName) {
     F = base.F,
     FT = base.FT,
     VT = base.VT;
-  const tri = (A, k) => {
+  const tri = (A, k, f = fx) => {
     const o = [];
-    for (let i = 0; i < A.length; i += k) o.push('(' + Array.from(A.subarray(i, i + k), fx).join(', ') + ')');
+    for (let i = 0; i < A.length; i += k) o.push('(' + Array.from(A.subarray(i, i + k), f).join(', ') + ')');
     return o.join(', ');
   };
   const mn = [1e9, 1e9, 1e9],
@@ -753,7 +966,7 @@ def Xform "${name}" (
             interpolation = "vertex"
         )
         point3f[] points = [${tri(P, 3)}]
-        texCoord2f[] primvars:st = [${tri(VT, 2)}] (
+        texCoord2f[] primvars:st = [${tri(VT, 2, fxUV)}] (
             interpolation = "faceVarying"
         )
         int[] primvars:st:indices = [${Array.from(FT).join(', ')}]

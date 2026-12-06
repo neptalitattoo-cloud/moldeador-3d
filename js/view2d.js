@@ -1,11 +1,20 @@
 // Vista 2D: (a) textura plana con capas y guías, (b) siluetas ortográficas del brazo ajustado con medidas.
 // Zoom con pellizco / rueda, arrastrar para mover, doble toque para encajar.
-import { dot, cross, norm } from './core.js?v=16';
+import { dot, cross, norm, smoothUVLoops } from './core.js?v=17';
 const PINK = '#ff3d9a',
   PINK_D = '#d81b72',
   HI = '#ffc400',
   HI_D = '#f29900';
 const neg = a => a.map(x => -x);
+// Piezas de la textura plana: color del borde por isla (clave del horneado) y medidas a 2048 px de textura
+const ISLA_COL = { brazo: '#f0a27a', tapa: '#8fc1e8', dorso: '#b5d98a', palma: '#e9c46a' },
+  ISLA_COL_OTRA = '#d9c7b8',
+  GAP_2K = 5, // px (a 2048) entre la piel y el borde de color
+  BORDE_2K = 3.5, // px (a 2048) de grosor del borde
+  SOMBRA = 'rgba(0,0,0,0.42)';
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+// ¿la pieza con esta clave? (sin meta.islas, todas «otra»)
+const islaCol = info => (info && ISLA_COL[info.clave]) || ISLA_COL_OTRA;
 const mk = (W, H) => {
   const c = document.createElement('canvas');
   c.width = Math.round(W);
@@ -24,6 +33,9 @@ const SHORT = {
   largo_mano: 'Largo mano',
   c_nudillos: 'Nudillos',
 };
+const SIL_BORDE = '#d9926c', // borde de las siluetas (el mismo tono que el del brazo en la textura plana)
+  SIL_PPCM = 13, // px por cm de las siluetas en pantalla (unidades de diseño)
+  SIL_MAX_PX = 16e6; // píxeles máximos del lienzo de siluetas (límite de canvas de iOS: 16,7 M)
 const fmt = v => (v == null || !isFinite(v) ? '' : v.toFixed(1).replace('.', ',') + ' cm');
 
 export class View2D {
@@ -34,6 +46,8 @@ export class View2D {
     this.active = false;
     this.cache = {};
     this.v = { s: 1, tx: 0, ty: 0 };
+    this.labels = true; // nombres de las piezas en «Textura plana» (interruptor «Nombres»)
+    this.ls = 1; // unidades de diseño por píxel de capa (las siluetas se pintan a más resolución: ls < 1)
     this.cv = document.createElement('canvas');
     this.cv.className = 'v2d';
     this.cv.style.display = 'none';
@@ -61,6 +75,7 @@ export class View2D {
       this.ensure();
       this.fit();
       this.draw();
+      this._maybeSharpen();
     } else {
       this._free(Object.keys(this.cache));
       this.cv.width = this.cv.height = 0;
@@ -81,6 +96,7 @@ export class View2D {
       this.ensure();
       this.fit();
       this.draw();
+      this._maybeSharpen();
     }
   }
   invalidate(what) {
@@ -94,7 +110,9 @@ export class View2D {
             ? ['tex']
             : what === 'guides'
               ? ['texG', 'silG']
-              : [];
+              : what === 'sil'
+                ? ['sil', 'silG']
+                : [];
     if (!this.active) return this._free(keys);
     this.stale = new Set([...(this.stale || []), ...keys]);
     this._schedule();
@@ -129,23 +147,30 @@ export class View2D {
     if (this.mode === 'tex') {
       if (!c.tex) c.tex = this.renderTex(this.api.texSize(), reuse);
       else if (reuse && reuse !== c.tex) reuse.width = reuse.height = 0;
-      // aristas de las islas UV: capa fija, no se vuelven a trazar en cada fotograma del arrastre (H40)
-      if (c.texE && (c.texE.width !== c.tex.width || c.texE.height !== c.tex.height)) this._free(['texE']);
-      if (!c.texE) c.texE = this.renderEdges([c.tex.width, c.tex.height]);
       if (!c.texG) c.texG = this.renderTexGuides();
-      this.layers = [c.tex, c.texE, c.texG];
+      // la piel y el tatuaje se recortan al contorno de cada pieza al dibujar (vectorial, a la escala de la pantalla)
+      this.layers = [c.tex, c.texG];
       this.layerSize = [c.tex.width, c.tex.height];
+      this.ls = 1;
       this.bg = '#2b2724';
     } else {
       this.lastCols = this._cols();
-      if (!c.sil) c.sil = this.renderSil(13, this.lastCols);
+      // resolución según devicePixelRatio (y el zoom, al soltar): nítidas en iPhone/iPad
+      const k = this._silK();
+      if (c.sil && c.sil.k !== k) this._free(['sil', 'silG']);
+      if (!c.sil) {
+        c.sil = this.renderSil(SIL_PPCM * k, this.lastCols);
+        c.sil.k = k;
+        this._silUnits = [c.sil.canvas.width / k, c.sil.canvas.height / k];
+      }
       if (!c.silG) c.silG = this.renderSilGuides(c.sil);
       this.layers = [c.sil.canvas, c.silG];
+      this.ls = 1 / c.sil.k;
       this.bg = '#ffffff';
     }
   }
   _size() {
-    const d = Math.min(2, devicePixelRatio || 1),
+    const d = Math.min(3, devicePixelRatio || 1),
       w = this.host.clientWidth,
       h = this.host.clientHeight;
     this.dpr = d;
@@ -161,8 +186,10 @@ export class View2D {
       bar = this.host.querySelector('.vbar'),
       top = bar ? bar.offsetTop + bar.offsetHeight + 6 : 56,
       bot = 8;
-    const s = Math.min((w - 16) / L.width, (h - top - bot) / L.height);
-    this.v = { s, tx: (w - L.width * s) / 2, ty: top + (h - top - bot - L.height * s) / 2 };
+    const LW = L.width * this.ls,
+      LH = L.height * this.ls;
+    const s = Math.min((w - 16) / LW, (h - top - bot) / LH);
+    this.v = { s, tx: (w - LW * s) / 2, ty: top + (h - top - bot - LH * s) / 2 };
   }
   draw() {
     if (!this.active) return;
@@ -171,10 +198,144 @@ export class View2D {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.fillStyle = this.bg;
     g.fillRect(0, 0, this.cv.width, this.cv.height);
-    g.setTransform(d * this.v.s, 0, 0, d * this.v.s, d * this.v.tx, d * this.v.ty);
+    const k = d * this.v.s * this.ls;
+    g.setTransform(k, 0, 0, k, d * this.v.tx, d * this.v.ty);
+    g.imageSmoothingEnabled = true;
     g.imageSmoothingQuality = 'high';
+    if (this.mode === 'tex') return this._drawTex(g);
     // una capa liberada por invalidate() (ancho 0) se omite: el redibujado ya está programado
     for (const L of this.layers) if (L && L.width && L.height) g.drawImage(L, 0, 0);
+  }
+  // escala de las siluetas: píxeles de lienzo por unidad de diseño = píxeles de pantalla por unidad (devicePixelRatio ×
+  // zoom), nunca menos de 1 y con tope de memoria (iOS no deja lienzos de más de 16,7 M píxeles)
+  _silK() {
+    const d = this.dpr || Math.min(3, devicePixelRatio || 1),
+      s = this.mode === 'sil' && this.v ? this.v.s : 1,
+      [w, h] = this._silUnits || [1, 1],
+      cap = Math.max(1, Math.sqrt(SIL_MAX_PX / (w * h)));
+    // escalones de 0,5 para no rehacer el lienzo por cada pellizco pequeño
+    return Math.min(Math.floor(cap * 2) / 2, Math.max(1, Math.ceil(d * s * 2) / 2));
+  }
+  // al soltar un zoom grande, las siluetas se vuelven a pintar a la resolución nueva (nunca se amplía un bitmap)
+  _maybeSharpen() {
+    if (!this.active || this.mode !== 'sil' || !this.cache.sil) return;
+    clearTimeout(this._sharpT);
+    this._sharpT = setTimeout(() => {
+      const c = this.cache;
+      if (!this.active || this.mode !== 'sil' || !c.sil || this._silK() === c.sil.k) return;
+      const old = c.sil.k,
+        v = this.v;
+      this._free(['sil', 'silG']);
+      this.ensure();
+      // mismo encuadre: las unidades de diseño no cambian, sólo los píxeles por unidad
+      if (old !== c.sil.k) this.v = v;
+      this.draw();
+    }, 250);
+  }
+  // ---------- textura plana: piezas con contorno vectorial ----------
+  _paths(W, H) {
+    const key = `${W}x${H}`;
+    if (this._pathKey === key) return this._pathCache;
+    const { base } = this.api,
+      info = base.meta.islas || [],
+      all = new Path2D(),
+      pieces = [];
+    for (const l of smoothUVLoops(base)) {
+      const p = new Path2D(),
+        P = l.pts;
+      for (let i = 0; i < P.length; i += 2) {
+        const x = P[i] * W,
+          y = (1 - P[i + 1]) * H;
+        if (i) p.lineTo(x, y);
+        else p.moveTo(x, y);
+      }
+      p.closePath();
+      all.addPath(p);
+      pieces.push({ path: p, isla: l.isla, info: info[l.isla] });
+    }
+    this._pathKey = key;
+    return (this._pathCache = { all, pieces });
+  }
+  // borde de color con margen y sombra suave bajo cada pieza; el interior y el margen quedan del color de fondo
+  // (pantalla) o transparentes (PNG: transparent = true). Medidas en unidades del contexto.
+  _decorate(g, P, { gap, bw, blur, offY }, transparent = false) {
+    g.save();
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+    for (const pc of P.pieces) {
+      g.shadowColor = SOMBRA;
+      g.shadowBlur = blur;
+      g.shadowOffsetX = 0;
+      g.shadowOffsetY = offY;
+      g.strokeStyle = islaCol(pc.info);
+      g.lineWidth = 2 * (gap + bw);
+      g.stroke(pc.path);
+    }
+    g.shadowColor = 'transparent';
+    g.shadowBlur = 0;
+    g.shadowOffsetY = 0;
+    if (transparent) g.globalCompositeOperation = 'destination-out';
+    g.fillStyle = g.strokeStyle = transparent ? '#000' : this.bg;
+    g.lineWidth = 2 * gap;
+    for (const pc of P.pieces) {
+      g.fill(pc.path);
+      g.stroke(pc.path);
+    }
+    g.restore();
+  }
+  // piel + tatuaje recortados al contorno (clip antialiasado), en el contexto ya transformado a píxeles de capa
+  _pieces(g, P, W, H, src) {
+    g.save();
+    g.clip(P.all);
+    for (const L of src) if (L && L.width && L.height) g.drawImage(L, 0, 0, W, H);
+    g.restore();
+  }
+  _drawTex(g) {
+    const [W, H] = this.layerSize,
+      [tex, guides] = this.layers,
+      d = this.dpr,
+      s = this.v.s,
+      px = 1 / s, // píxeles de capa por píxel CSS
+      sc = W / 2048,
+      P = this._paths(W, H);
+    if (!tex || !tex.width) return; // capa liberada por invalidate(): el redibujado ya está programado
+    this._decorate(g, P, {
+      gap: clamp(GAP_2K * sc, px, 4 * px),
+      bw: clamp(BORDE_2K * sc, px, 3 * px),
+      blur: 10 * d,
+      offY: 2 * d,
+    });
+    this._pieces(g, P, W, H, [tex]);
+    if (guides && guides.width) g.drawImage(guides, 0, 0);
+    if (this.labels) {
+      // nombres en píxeles de pantalla (no crecen con el zoom): discretos, en el punto más alejado del borde
+      g.setTransform(d, 0, 0, d, 0, 0);
+      for (const pc of P.pieces) {
+        const e = pc.info && pc.info.etiqueta;
+        if (!e || pc.info.radio * W * s < 24) continue;
+        this._label(g, pc.info.nombre, this.v.tx + e[0] * W * s, this.v.ty + (1 - e[1]) * H * s, 12);
+      }
+    }
+  }
+  _label(g, txt, x, y, size) {
+    g.save();
+    g.font = `600 ${size}px -apple-system,Helvetica,Arial,sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const w = g.measureText(txt).width + size,
+      h = size * 1.6;
+    g.fillStyle = 'rgba(24,20,18,0.5)';
+    g.beginPath();
+    if (g.roundRect) g.roundRect(x - w / 2, y - h / 2, w, h, h / 2);
+    else g.rect(x - w / 2, y - h / 2, w, h);
+    g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.92)';
+    g.fillText(txt, x, y + size * 0.05);
+    g.restore();
+  }
+  setLabels(on) {
+    this.labels = on;
+    if (this.active && this.mode === 'tex') this.draw();
   }
   setTouchScroll(on) {
     this.touchScroll = on;
@@ -193,6 +354,7 @@ export class View2D {
       v.ty = y - (y - v.ty) * f;
       v.s = s2;
       this.draw();
+      this._maybeSharpen();
     };
     const xy = e => {
       const r = cv.getBoundingClientRect();
@@ -334,22 +496,9 @@ export class View2D {
     const { base } = this.api,
       F = base.F,
       FT = base.FT,
-      VT = base.VT,
-      nVT = base.meta.nVT;
+      VT = base.VT;
     const v2t = new Int32Array(base.meta.nV).fill(-1);
     for (let i = 0; i < F.length; i++) if (v2t[F[i]] < 0) v2t[F[i]] = FT[i];
-    const cnt = new Map();
-    for (let f = 0; f < FT.length; f += 3)
-      for (const [a, b] of [
-        [FT[f], FT[f + 1]],
-        [FT[f + 1], FT[f + 2]],
-        [FT[f + 2], FT[f]],
-      ]) {
-        const k = Math.min(a, b) * nVT + Math.max(a, b);
-        cnt.set(k, (cnt.get(k) || 0) + 1);
-      }
-    const edges = [];
-    for (const [k, c] of cnt) if (c === 1) edges.push([Math.floor(k / nVT), k % nVT]);
     const m = base.meta,
       mer = [];
     let o = 0;
@@ -367,10 +516,10 @@ export class View2D {
     });
     const tt = v2t[m.tip];
     mer.unshift([m.s_tip, VT[2 * tt], VT[2 * tt + 1]]);
-    return (this.uvT = { v2t, edges, mer });
+    return (this.uvT = { v2t, mer });
   }
-  // piel + tatuaje; con edges, también las aristas de las islas (exportación); en pantalla van en su capa fija
-  renderTex(size = this.api.texSize(), reuse = null, edges = false) {
+  // piel + tatuaje (el contorno de las piezas se añade al dibujar: vectorial, sin el borde dentado del trazo por triángulo)
+  renderTex(size = this.api.texSize(), reuse = null) {
     const { api } = this,
       [W, H] = size,
       c = reuse && reuse.width === Math.round(W) && reuse.height === Math.round(H) ? reuse : mk(W, H),
@@ -380,25 +529,7 @@ export class View2D {
     g.drawImage(api.baseLayer(), 0, 0, W, H);
     const t = api.tattooLayer();
     if (t) g.drawImage(t, 0, 0, W, H);
-    if (edges) this._edges(g, W, H);
     return c;
-  }
-  renderEdges([W, H]) {
-    const c = mk(W, H);
-    this._edges(c.getContext('2d'), W, H);
-    return c;
-  }
-  _edges(g, W, H) {
-    const VT = this.api.base.VT,
-      { edges } = this._uvTables();
-    g.strokeStyle = 'rgba(255,255,255,0.55)';
-    g.lineWidth = Math.max(1.5, W / 900);
-    g.beginPath();
-    for (const [a, b] of edges) {
-      g.moveTo(VT[2 * a] * W, (1 - VT[2 * a + 1]) * H);
-      g.lineTo(VT[2 * b] * W, (1 - VT[2 * b + 1]) * H);
-    }
-    g.stroke();
   }
   renderTexGuides(size = this.api.texSize(), target = null) {
     // target: dibuja directamente sobre ese canvas (exportación sin canvas intermedio)
@@ -546,7 +677,6 @@ export class View2D {
       g = c.getContext('2d');
     g.fillStyle = '#fff';
     g.fillRect(0, 0, W, H);
-    let nf = null;
     VW.forEach((v, k) => {
       const col = k % cols,
         row = Math.floor(k / cols);
@@ -554,78 +684,43 @@ export class View2D {
       v.Y0 = (HEAD + row * (ph + 3) + 2 + ymax) * ppcm;
       v.ppcm = ppcm;
       v.px = p => [v.X0 + dot(p, v.right) * ppcm, v.Y0 - p[1] * ppcm];
+      // imagen de la vista (W×H px): render ortográfico de WebGL con piel lisa (sin tinta ni guías fundidas) o, sin
+      // WebGL, la silueta plana (todos los triángulos visibles en UN solo relleno: sin facetas ni rendijas)
+      const x0 = v.X0 + (v.xmin - 0.5) * ppcm,
+        y0 = v.Y0 - (ymax + 0.5) * ppcm,
+        w = Math.round((v.xmax - v.xmin + 1) * ppcm),
+        h = Math.round((ymax - ymin + 1) * ppcm);
       let img = null;
       try {
-        if (api.ortho)
-          img = api.ortho(
-            v.d,
-            v.right,
-            v.xmin - 0.5,
-            v.xmax + 0.5,
-            ymin - 0.5,
-            ymax + 0.5,
-            (v.xmax - v.xmin + 1) * ppcm,
-            (ymax - ymin + 1) * ppcm,
-          );
+        if (api.ortho) img = api.ortho(v.d, v.right, v.xmin - 0.5, v.xmax + 0.5, ymin - 0.5, ymax + 0.5, w, h);
       } catch (e) {
         console.warn(e);
       }
-      if (img) {
-        g.drawImage(
-          img,
-          v.X0 + (v.xmin - 0.5) * ppcm,
-          v.Y0 - (ymax + 0.5) * ppcm,
-          (v.xmax - v.xmin + 1) * ppcm,
-          (ymax - ymin + 1) * ppcm,
-        );
-      } else {
-        // respaldo sin WebGL: triángulos ordenados por profundidad
-        if (!nf) {
-          nf = new Float32Array(F.length);
-          for (let f = 0; f < F.length; f += 3) {
-            const [a, bb, cc] = [F[f], F[f + 1], F[f + 2]];
-            const nn = norm(
-              cross(
-                [P[3 * bb] - P[3 * a], P[3 * bb + 1] - P[3 * a + 1], P[3 * bb + 2] - P[3 * a + 2]],
-                [P[3 * cc] - P[3 * a], P[3 * cc + 1] - P[3 * a + 1], P[3 * cc + 2] - P[3 * a + 2]],
-              ),
-            );
-            nf[f] = nn[0];
-            nf[f + 1] = nn[1];
-            nf[f + 2] = nn[2];
-          }
-        }
-        const L = norm([v.d[0] + 0.3 * v.right[0], 0.6, v.d[2] + 0.3 * v.right[2]]),
-          tris = [];
+      if (!img) {
+        img = mk(w, h);
+        const q = img.getContext('2d');
+        q.fillStyle = api.skin ? api.skin() : '#e3c2aa';
+        q.beginPath();
         for (let f = 0; f < F.length; f += 3) {
-          const nd = nf[f] * v.d[0] + nf[f + 1] * v.d[1] + nf[f + 2] * v.d[2];
-          if (nd <= 0) continue;
-          let z = 0;
-          for (let q = 0; q < 3; q++) {
-            const i = F[f + q];
-            z += P[3 * i] * v.d[0] + P[3 * i + 1] * v.d[1] + P[3 * i + 2] * v.d[2];
+          const [a, bb, cc] = [F[f], F[f + 1], F[f + 2]];
+          const nn = cross(
+            [P[3 * bb] - P[3 * a], P[3 * bb + 1] - P[3 * a + 1], P[3 * bb + 2] - P[3 * a + 2]],
+            [P[3 * cc] - P[3 * a], P[3 * cc + 1] - P[3 * a + 1], P[3 * cc + 2] - P[3 * a + 2]],
+          );
+          if (dot(nn, v.d) <= 0) continue;
+          for (let k2 = 0; k2 < 3; k2++) {
+            const i = F[f + k2],
+              x = (P[3 * i] * v.right[0] + P[3 * i + 1] * v.right[1] + P[3 * i + 2] * v.right[2] - v.xmin + 0.5) * ppcm,
+              y = (ymax + 0.5 - P[3 * i + 1]) * ppcm;
+            if (k2) q.lineTo(x, y);
+            else q.moveTo(x, y);
           }
-          tris.push([z, f]);
+          q.closePath();
         }
-        tris.sort((a, b2) => a[0] - b2[0]);
-        g.lineWidth = 0.6;
-        g.lineJoin = 'round';
-        for (const [, f] of tris) {
-          const sh = 0.62 + 0.38 * Math.max(0, nf[f] * L[0] + nf[f + 1] * L[1] + nf[f + 2] * L[2]);
-          const colr = `rgb(${Math.round(227 * sh)},${Math.round(194 * sh)},${Math.round(170 * sh)})`;
-          g.fillStyle = g.strokeStyle = colr;
-          g.beginPath();
-          for (let q = 0; q < 3; q++) {
-            const i = F[f + q],
-              x = v.X0 + (P[3 * i] * v.right[0] + P[3 * i + 1] * v.right[1] + P[3 * i + 2] * v.right[2]) * ppcm,
-              y = v.Y0 - P[3 * i + 1] * ppcm;
-            q ? g.lineTo(x, y) : g.moveTo(x, y);
-          }
-          g.closePath();
-          g.fill();
-          g.stroke();
-        }
+        q.fill();
       }
+      this._silDeco(g, img, x0, y0, w, h, ppcm);
+      img.width = img.height = 0;
       g.fillStyle = '#3a332e';
       g.font = `700 ${Math.round(0.95 * ppcm)}px -apple-system,Helvetica,Arial,sans-serif`;
       g.textAlign = 'center';
@@ -660,6 +755,36 @@ export class View2D {
     g.fillText('0', bx - 0.25 * ppcm, by - 1.1 * ppcm);
     g.fillText('10 cm', bx + 9.3 * ppcm, by - 1.1 * ppcm);
     return { canvas: c, views: VW, ppcm, P };
+  }
+  // borde de color con margen blanco y sombra suave alrededor de la silueta (dilatación por sellos: 24 copias
+  // desplazadas en círculo; conserva el alfa suave del borde)
+  _silDeco(g, img, x, y, w, h, ppcm) {
+    const gap = 0.12 * ppcm,
+      bw = 0.08 * ppcm,
+      pad = Math.ceil(gap + bw + 2),
+      ring = (R, col) => {
+        const c = mk(w + 2 * pad, h + 2 * pad),
+          q = c.getContext('2d');
+        for (let i = 0; i < 24; i++) {
+          const a = (i * Math.PI) / 12;
+          q.drawImage(img, pad + R * Math.cos(a), pad + R * Math.sin(a), w, h);
+        }
+        q.globalCompositeOperation = 'source-in';
+        q.fillStyle = col;
+        q.fillRect(0, 0, c.width, c.height);
+        return c;
+      };
+    const outer = ring(gap + bw, SIL_BORDE),
+      inner = ring(gap, '#ffffff');
+    g.save();
+    g.shadowColor = 'rgba(0,0,0,0.22)';
+    g.shadowBlur = 0.45 * ppcm;
+    g.shadowOffsetY = 0.1 * ppcm;
+    g.drawImage(outer, x - pad, y - pad);
+    g.restore();
+    g.drawImage(inner, x - pad, y - pad);
+    g.drawImage(img, x, y, w, h);
+    outer.width = outer.height = inner.width = inner.height = 0;
   }
   renderSilGuides(sil) {
     const { api } = this,
@@ -805,10 +930,23 @@ export class View2D {
       c.width = c.height = 0;
     };
     if (this.mode === 'tex') {
+      // el mismo aspecto que en pantalla, a tamaño completo y sobre transparencia: borde con margen, sombra, piezas
+      // recortadas al contorno (sin el sangrado, que es sólo para la textura del USDZ), guías y nombres
       const S = this.api.exportSize(),
-        t = this.renderTex(S, null, true);
-      this.renderTexGuides(S, t);
-      return t;
+        [W, H] = S,
+        c = mk(W, H),
+        g = c.getContext('2d'),
+        sc = W / 2048,
+        P = this._paths(W, H);
+      this._decorate(g, P, { gap: GAP_2K * sc, bw: BORDE_2K * sc, blur: 12 * sc, offY: 3 * sc }, true);
+      this._pieces(g, P, W, H, [this.api.baseLayer(), this.api.tattooLayer()]);
+      this.renderTexGuides(S, c);
+      if (this.labels)
+        for (const pc of P.pieces) {
+          const e = pc.info && pc.info.etiqueta;
+          if (e) this._label(g, pc.info.nombre, e[0] * W, (1 - e[1]) * H, Math.round(22 * sc));
+        }
+      return c;
     }
     const sil = this.renderSil(28, 4),
       gd = this.renderSilGuides(sil);

@@ -2,7 +2,7 @@
 //  - promedio robusto de color (cuentagotas)
 //  - borde suave de un recorte (desenfoque de la máscara)
 //  - carta de la superficie del brazo: (cm desde el hombro, cm alrededor del brazo) ↔ UV, para colocar tatuajes
-import { gauss1d, dot, cross, norm } from './core.js?v=16';
+import { gauss1d, dot, cross, norm, verticesOnlyIn } from './core.js?v=17';
 
 // ---------- color ----------
 export const hex = (r, g, b) => '#' + [r, g, b].map(x => Math.round(x).toString(16).padStart(2, '0')).join('');
@@ -549,6 +549,7 @@ const NB = 72; // sectores por rodaja para medir el contorno real
 const WIN = 2; // rodajas vecinas (±) que se juntan para cada contorno
 const MIN_COVER = 1 / 3; // fracción mínima de sectores con vértices para que una rodaja cuente como contorno
 const HAND_SPREAD = 0.8; // cm: hasta dónde se sigue por el dorso de la mano (antes del pulgar)
+const HAND_RUN = 3; // rodajas seguidas de dos capas que marcan el pulgar (antes 2: v17 tiene un falso positivo de 2)
 
 /**
  * Carta del brazo ajustado, con distancias reales sobre la piel:
@@ -565,7 +566,10 @@ export function surfaceChart(base, P, tape) {
     step = m.step,
     nC = m.nC;
   const sMax = m.s_tip,
-    sHand = Math.max(0, m.S_WR - 8);
+    sHand = Math.max(0, m.S_WR - 8),
+    // v17: el recorte superior deja la tapa del hombro plana y perpendicular al eje; sus vértices interiores caían en
+    // las rodajas de arriba con radios pequeños y estropeaban el contorno del deltoides. No son piel del brazo: fuera.
+    tapa = verticesOnlyIn(base, 'tapa');
   const sliceOf = s => Math.min(nC - 1, Math.max(0, Math.round(s / step)));
   // centro de cada rodaja en la malla ajustada
   const cx = new Float64Array(nC),
@@ -573,7 +577,7 @@ export function surfaceChart(base, P, tape) {
     cz = new Float64Array(nC),
     cnt = new Float64Array(nC);
   for (let i = 0; i < n; i++) {
-    if (sv[i] < sHand || sv[i] > sMax) continue;
+    if (sv[i] < sHand || sv[i] > sMax || tapa[i]) continue;
     const j = sliceOf(sv[i]);
     cx[j] += P[3 * i];
     cy[j] += P[3 * i + 1];
@@ -659,8 +663,9 @@ export function surfaceChart(base, P, tape) {
       nW++;
     }
   const thr = Math.max(HAND_SPREAD, 0.25 * (nW ? rW / nW : 0));
-  // se para en la primera rodaja de dos capas seguida de otra igual (una rodaja suelta por encima del umbral es ruido de
-  // una malla poco densa, no el pulgar)
+  // se para en la primera rodaja de dos capas seguida de otras HAND_RUN − 1 iguales (una o dos rodajas sueltas por
+  // encima del umbral son ruido de la malla, no el pulgar: en v17 los cortes de la muñeca dejan dos rodajas de 1 cm
+  // de separación seguidas de otras de 0,6–0,8, y el pulgar de verdad sigue con 1,2–2,5)
   const spreadAt = j => {
     let sp = 0;
     for (let k = 0; k < 36; k++) if (hi[j * 36 + k] > -1e8) sp = Math.max(sp, hi[j * 36 + k] - lo[j * 36 + k]);
@@ -668,7 +673,9 @@ export function surfaceChart(base, P, tape) {
   };
   let jLo = jWR;
   for (let j = jWR; j >= sliceOf(sHand); j--) {
-    if (spreadAt(j) > thr && (j - 1 < sliceOf(sHand) || spreadAt(j - 1) > thr)) break;
+    let run = 0;
+    while (run < HAND_RUN && j - run >= sliceOf(sHand) && spreadAt(j - run) > thr) run++;
+    if (run && (run === HAND_RUN || j - run < sliceOf(sHand))) break;
     jLo = j;
   }
   jLo += WIN; // los contornos de las últimas rodajas juntan vecinas que ya no son de una capa
@@ -713,7 +720,7 @@ export function surfaceChart(base, P, tape) {
   };
   for (let i = 0; i < n; i++) {
     const j0 = sliceOf(sv[i]);
-    if (j0 < jLo - 2 * WIN || j0 > jHi + 2 * WIN) continue;
+    if (j0 < jLo - 2 * WIN || j0 > jHi + 2 * WIN || tapa[i]) continue;
     const [, , h0] = polar(Fr, i, j0);
     const x = jOfAx(sA[j0] + h0),
       j = Math.min(nC - 1, Math.max(0, Math.round(x)));
