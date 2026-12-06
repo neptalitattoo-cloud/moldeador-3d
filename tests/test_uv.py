@@ -111,12 +111,35 @@ class UVNuevas(unittest.TestCase):
                 env=env,
             )
             self.assertEqual(r.returncode, 0, r.stderr)
-            for ext in ('json', 'bin'):
-                self.assertEqual(
-                    (pathlib.Path(td) / f'brazo_derecho.{ext}').read_bytes(),
-                    (RAIZ / 'data' / f'brazo_derecho.{ext}').read_bytes(),
-                    ext,
-                )
+            # mismos datos salvo el último bit de coma flotante (numpy/BLAS de otra máquina, p. ej. la CI, redondea distinto)
+            nuevo = json.loads((pathlib.Path(td) / 'brazo_derecho.json').read_text())
+            repo = json.loads((RAIZ / 'data' / 'brazo_derecho.json').read_text())
+            casi_igual(self, nuevo, repo, 'json')
+            bn = (pathlib.Path(td) / 'brazo_derecho.bin').read_bytes()
+            br = (RAIZ / 'data' / 'brazo_derecho.bin').read_bytes()
+            self.assertEqual(len(bn), len(br))
+            for k, (off, n, dt) in repo['blobs'].items():
+                a = np.frombuffer(bn, dtype=dt, count=n, offset=off)
+                b = np.frombuffer(br, dtype=dt, count=n, offset=off)
+                if a.dtype.kind == 'f':
+                    np.testing.assert_allclose(a, b, rtol=1e-5, atol=1e-5, err_msg=k)
+                else:
+                    np.testing.assert_array_equal(a, b, err_msg=k)
+
+
+def casi_igual(tc, a, b, ruta):
+    if isinstance(a, dict):
+        tc.assertEqual(sorted(a), sorted(b), ruta)
+        for k in a:
+            casi_igual(tc, a[k], b[k], f'{ruta}.{k}')
+    elif isinstance(a, list):
+        tc.assertEqual(len(a), len(b), ruta)
+        for i, (x, y) in enumerate(zip(a, b, strict=True)):
+            casi_igual(tc, x, y, f'{ruta}[{i}]')
+    elif isinstance(a, float) or isinstance(b, float):
+        tc.assertAlmostEqual(a, b, delta=1e-6 * max(1.0, abs(b)), msg=ruta)
+    else:
+        tc.assertEqual(a, b, ruta)
 
 
 def rejilla(n=8):
