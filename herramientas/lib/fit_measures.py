@@ -12,21 +12,56 @@ from objio import load_obj
 from scipy.spatial import ConvexHull, cKDTree
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
+LADOS = ('derecho', 'izquierdo')
 
 
-def load_base(data=REPO / 'data' / 'brazo_derecho'):
+def mirror_base(meta, arrays):
+    """Espejo sagital de la base, con orientación de caras y UV equivalente a la web."""
+    lado = 'derecho' if meta['lado'] == 'izquierdo' else 'izquierdo'
+    ref = [-1, 1, 1]
+    out = dict(meta, lado=lado, part=f'brazo_{lado}')
+    for k in ('hand_a', 'dir_outer', 'dir_back'):
+        # La espalda conserva su sentido anatómico al reflejar la base.
+        out[k] = (np.array(meta[k]) * ref).tolist()
+    if 'lm' in meta:
+        out['lm'] = {k: [f, a, c, b] for k, (f, a, b, c) in meta['lm'].items()}
+    if 'islas' in meta:
+        out['islas'] = []
+        for isla in meta['islas']:
+            u0, v0, u1, v1 = isla['caja']
+            u, v = isla['etiqueta']
+            out['islas'].append(dict(isla, caja=[1 - u1, v0, 1 - u0, v1], etiqueta=[1 - u, v]))
+    B = dict(arrays)
+    for k in ('V0', 'off', 'C', 'T'):
+        B[k] = B[k].copy()
+        B[k][:, 0] *= -1
+    for k in ('F', 'FT'):
+        B[k] = B[k][:, [0, 2, 1]]
+    B['VT'] = B['VT'].astype(np.float64)
+    B['VT'][:, 0] = 1 - B['VT'][:, 0]
+    return out, B
+
+
+def load_base_arrays(data=REPO / 'data' / 'brazo_derecho', *, lado=None):
     meta = json.loads(pathlib.Path(f'{data}.json').read_text())
     raw = pathlib.Path(f'{data}.bin').read_bytes()
+    arrays = {k: np.frombuffer(raw, dtype=dt, count=n, offset=off) for k, (off, n, dt) in meta['blobs'].items()}
+    for k in ('V0', 'off', 'C', 'T', 'F', 'FT'):
+        arrays[k] = arrays[k].reshape(-1, 3)
+    arrays['VT'] = arrays['VT'].reshape(-1, 2)
+    if lado is not None and lado not in LADOS:
+        raise ValueError(f'Lado desconocido: {lado}')
+    return mirror_base(meta, arrays) if lado and lado != meta['lado'] else (meta, arrays)
 
-    def blob(k):
-        off, n, dt = meta['blobs'][k]
-        return np.frombuffer(raw, dtype=dt, count=n, offset=off)
+
+def load_base(data=REPO / 'data' / 'brazo_derecho', *, lado=None):
+    meta, arrays = load_base_arrays(data, lado=lado)
 
     return (
-        blob('V0').reshape(-1, 3).astype(np.float64),
-        blob('VT').reshape(-1, 2).astype(np.float64),
-        blob('F').reshape(-1, 3).astype(np.int64),
-        blob('FT').reshape(-1, 3).astype(np.int64),
+        arrays['V0'].astype(np.float64),
+        arrays['VT'].astype(np.float64),
+        arrays['F'].astype(np.int64),
+        arrays['FT'].astype(np.int64),
         meta,
     )
 
@@ -82,14 +117,13 @@ else:
 LADO = (_META or {}).get('lado') or (JOINTS or {}).get('lado') or 'derecho'
 # Puntos de referencia como [cara, w0, w1, w2] (baricéntricas): del meta horneado o, desde el OBJ fuente, por geometría.
 LM = (_META or {}).get('lm') or {'ref_lateral': lateral_ref(V0, F, JOINTS, LADO)}
-LMB = {k: (int(v[0]), np.array(v[1:4], dtype=float)) for k, v in LM.items()}
 # Tramo en y (cm) donde se ajusta la línea central; fuera de él se extrapola en línea recta.
 CENTRE_Y = list((_META or {}).get('centre_y') or default_centre_y(V0))
 
 
-def lm_pos(V, k):
-    i, w = LMB[k]
-    return (V[F[i]] * w[:, None]).sum(0)
+def lm_pos(V, k, *, caras=F, lm=LM):
+    i, *w = lm[k]
+    return (V[caras[int(i)]] * np.array(w)[:, None]).sum(0)
 
 
 def centre_y_for(V):
@@ -140,13 +174,13 @@ def project(V, C, T):
     return s_v, off, idx
 
 
-def measure(V, label=''):
+def measure(V, label='', *, caras=F, lm=LM):
     C, T, ss = centreline(V)  # s=0 at hand end (min y)
     s_v, off, idx = project(V, C, T)
     # s measured from top
     top = ss[-1]
     # outer direction: from centreline towards the lateral reference point
-    kp = lm_pos(V, 'ref_lateral')
+    kp = lm_pos(V, 'ref_lateral', caras=caras, lm=lm)
     sk, ok_, ik = project(kp[None], C, T)
     outer_dir = ok_[0] / np.linalg.norm(ok_[0])
 
@@ -198,9 +232,10 @@ def measure(V, label=''):
     return dict(C=C, T=T, ss=ss, s_v=s_v, off=off, circ=circ, tape=tapeD, top=top)
 
 
-def landmarks(V, M):
+def landmarks(V, M, *, caras=F, lm=LM):
     C, T = M['C'], M['T']
     out = {}
-    for k in LMB:
-        out[k] = float(project(lm_pos(V, k)[None], C, T)[0][0])
+    for k in lm:
+        p = lm_pos(V, k, caras=caras, lm=lm)
+        out[k] = float(project(p[None], C, T)[0][0])
     return out

@@ -43,3 +43,7 @@ for (const nombre of ['Ana-María', '123', '', '李']) {
   fs.writeFileSync(f, K.makeUSDZ(base, P, 'brazo_' + nombre, new Uint8Array(png)));
   console.log(JSON.stringify(nombre), '→', f);
 }
+const izquierda = K.mirrorBase(base);
+const izq = path.join(dir, 'brazo_izquierdo_Ejemplo.usdz');
+fs.writeFileSync(izq, K.makeUSDZ(izquierda, K.fit(izquierda, K.EJEMPLO).P, 'brazo_izquierdo_Ejemplo', png));
+console.log('Brazo izquierdo →', izq);

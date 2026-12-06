@@ -1,10 +1,9 @@
 // Registro de partes del cuerpo. Todo lo que depende de la malla (estaciones, línea central, línea externa, marco de la
 // mano, direcciones de la vista 2D, lado) va en el meta horneado (data/<parte>.json), no aquí ni en el núcleo.
-// Para añadir otra parte (p. ej. el brazo izquierdo):
-//   1. hornear su malla con herramientas/web_bake.py --parte brazo_izquierdo (mismo formato .json/.bin);
-//   2. declararla aquí con `data` y `activo: true` (puede reutilizar los campos de BRAZO);
-//   3. añadir sus dos archivos a la lista de sw.js si debe funcionar sin conexión desde la primera visita.
-// La app abre la parte de ?parte=<clave> (o la primera activa); el selector «Parte del cuerpo» recarga con esa clave.
+// Las partes con `espejo` reutilizan el mismo .json/.bin: el núcleo refleja la base al cargarla.
+// Para una parte con malla propia, hornearla con herramientas/web_bake.py --parte <clave>, declararla con
+// `data` y `activo: true` y añadir ambos archivos a sw.js para el uso sin conexión.
+// La app abre ?parte=<clave> (o la primera parte activa); el selector abre una ficha nueva para la parte elegida.
 
 // Campos de medida de un brazo (iguales para el derecho y el izquierdo). El 3.º número de cada campo es el ejemplo.
 const BRAZO = {
@@ -46,20 +45,13 @@ const BRAZO = {
   },
 };
 
+const BRAZO_HBM = { ...BRAZO, data: 'data/brazo_derecho', version: '?v=18', activo: true };
 export const PARTS = {
-  brazo_derecho: {
-    ...BRAZO,
-    nombre: 'Brazo derecho',
-    data: 'data/brazo_derecho',
-    version: '?v=17',
-    activo: true,
-  },
+  brazo_derecho: { ...BRAZO_HBM, nombre: 'Brazo derecho' },
   brazo_izquierdo: {
-    ...BRAZO,
-    nombre: 'Brazo izquierdo (próximamente)',
-    data: 'data/brazo_izquierdo',
-    version: '?v=17',
-    activo: false,
+    ...BRAZO_HBM,
+    nombre: 'Brazo izquierdo',
+    espejo: true,
   },
   pierna: { nombre: 'Pierna (próximamente)', activo: false },
 };

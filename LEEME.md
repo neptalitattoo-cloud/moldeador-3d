@@ -1,4 +1,4 @@
-# Moldeador 3D — brazo derecho
+# Moldeador 3D
 
 Web estática (HTML + JS, sin servidor). Escribes las medidas del cliente, pulsas **Moldear** y descargas el brazo en **USDZ** (Procreate 3D, Y arriba, cm) o en **OBJ + MTL + PNG** (zip).
 
@@ -23,7 +23,7 @@ Web estática (HTML + JS, sin servidor). Escribes las medidas del cliente, pulsa
 Todo lo que depende de la malla va en el meta horneado: estaciones `S_WR`, `S_EL`, `S_AX` (proyección de las articulaciones sobre la línea central), punto de referencia lateral `lm` (cara más lateral a media altura entre codo y hombro), tramo de la línea central `centre_y`, marco de la mano, direcciones de la vista 2D, `lado` y `fuente`.
 
 ## Añadir otra parte del cuerpo
-Hornear la malla con `web_bake.py --parte <clave>` (eje, estaciones, línea externa) y declararla en `js/parts.js` (el brazo izquierdo reutiliza los campos del derecho); la app abre `?parte=<clave>`.
+Para una malla propia, hornearla con `web_bake.py --parte <clave>` (eje, estaciones, línea externa) y declararla en `js/parts.js`. El brazo izquierdo reutiliza los archivos y los campos del derecho mediante `espejo: true`. La app abre `?parte=<clave>`.
 
 ## Guías de medición
 Botón «📏 Mostrar guías de medición» sobre la vista 3D: anillos rosas en cada contorno (4–8), línea por la cara externa para los largos (1–3), línea de la mano (9) y anillo de nudillos (10), con números iguales a los de la ficha. Al tocar un campo se resalta en amarillo su guía y aparece dónde medir. Las guías de tatuajes existentes son azules y tienen su propio interruptor. En la exportación las guías de medición van apagadas; opción para descargarlas como capa PNG aparte.
@@ -102,6 +102,13 @@ Arrastra para mover, pellizca o usa la rueda para hacer zoom y toca dos veces pa
 - **🧽 Borrador suave**: quita o difumina el borde (dureza 0–100 %), para encajar un tatuaje viejo sin un corte duro. El alfa suave se conserva en el recorte, en el 3D, en el sangrado y en el PNG para Procreate.
 - **↩ Deshacer / ↪ Rehacer** (20 pasos), **Restablecer máscara** (vuelve al lazo) y **Ver máscara** (capa roja o tablero).
 - El tamaño se muestra en px, o en mm/cm si has calibrado con «Medir». Dos dedos siguen moviendo y acercando la foto. La caja de tinta (y el alto) se miden sobre la máscara dura (alfa > 0,5), así que el borde suave no ensancha el tatuaje.
+
+## Novedades v18 (brazo izquierdo)
+
+- Elige **Brazo derecho** o **Brazo izquierdo** encima de la ficha. También puedes abrir el izquierdo con `?parte=brazo_izquierdo`. Si ya empezaste a trabajar, el selector pide confirmación. **Cancelar** conserva la ficha, incluida la foto y los recortes. **Aceptar** abre una ficha nueva. El tono elegido se conserva durante la sesión.
+- El izquierdo es el reflejo exacto de la malla HBM CC0. El navegador usa los mismos dos archivos para ambos lados e invierte el mapa UV, de modo que el pulgar aparece al otro lado. Usa una textura dibujada sobre el mapa del brazo seleccionado.
+- Ambos brazos admiten el mismo ajuste, el editor de fotos y el recorte 8 × 10. Las siluetas conservan las vistas Exterior, Frente, Interior y Espalda. La vista 2D y sus PNG muestran el lado, que figura también en los nombres de los USDZ, OBJ y capas.
+- Para comprobar exportaciones del izquierdo con Python, usa `--lado izquierdo` en `herramientas/web_check.py` y `herramientas/validar_usdz.py`. `herramientas/split_layers.py --lado izquierdo` usa el mapa UV reflejado para separar la piel y la tinta.
 
 ## Novedades v17 (UV legibles, textura plana y siluetas limpias)
 - **UV nuevas** (atlas distinto del de v16): el brazo es una «manga plana» (alto = distancia por la piel desde la muñeca, ancho = contorno real de cada altura) con la costura recta por la cara interna y la muñeca por un corte recto; la tapa del hombro en su plano; dorso y palma proyectados sobre el plano de la mano, con los cinco dedos separados. El horneado (`web_bake.py` con `herramientas/lib/uvfix.py`) suelda una astilla suelta de 6 triángulos, alisa el borde de las islas sin mover sus esquinas y desenreda los triángulos plegados de las proyecciones: **0 triángulos UV invertidos** (v16 tenía 1; el OBJ de Blender, 187), contornos simples, ≥ 54 px entre islas a 2048. El meta trae `islas` (nombre, caja y punto de etiqueta de cada pieza).

@@ -310,7 +310,7 @@ def cruces(P):
 NOMBRES = {'brazo': 'Brazo', 'tapa': 'Tapa del hombro', 'dorso': 'Dorso de la mano', 'palma': 'Palma'}
 
 
-def nombrar_islas(V, F, VT, FT, res=512):
+def nombrar_islas(V, F, VT, FT, res=512, *, lado='derecho'):
     """Nombre, caja y punto de etiqueta de cada isla, en el orden de `islas()` (por geometría, no por posición en
     el atlas): la más grande = brazo; de las demás, la de y media más alta = tapa del hombro; las dos de la mano por
     el lado de su normal media (+X = palma, hacia el cuerpo, en el brazo derecho; −X en un izquierdo).
@@ -331,7 +331,8 @@ def nombrar_islas(V, F, VT, FT, res=512):
     for i in mano:
         P = V[F[lab == i]]
         nx[i] = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]).sum(0)[0]
-    palma = max(mano, key=lambda i: nx[i])
+    hacia_el_cuerpo = -1 if lado == 'izquierdo' else 1
+    palma = max(mano, key=lambda i: hacia_el_cuerpo * nx[i])
     clave = {brazo: 'brazo', tapa: 'tapa', palma: 'palma'}
     clave.update({i: 'dorso' for i in mano if i != palma})
     out = []

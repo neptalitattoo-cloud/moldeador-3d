@@ -54,7 +54,7 @@ test('moldear el ejemplo → exportar USDZ → reabrirlo; medidas a ±0,05 cm; 0
   expect(quietos).toBe(0);
 
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#dlUsdz')]);
-  expect(dl.suggestedFilename()).toMatch(/^brazo_Ana-Mar[ií]a\.usdz$/);
+  expect(dl.suggestedFilename()).toMatch(/^brazo_derecho_Ana-Mar[ií]a\.usdz$/);
   const buf = fs.readFileSync(await dl.path());
   const files = abrirUSDZ(buf),
     nombres = Object.keys(files);
@@ -221,19 +221,19 @@ test('descargas OBJ, capas y PNG 2D con contenido correcto', async ({ page }) =>
 
   // OBJ + MTL + PNG (+ capas) en un ZIP
   const obj = await bajar('#dlObj');
-  expect(obj.nombre).toBe('brazo_Ana_OBJ.zip');
+  expect(obj.nombre).toBe('brazo_derecho_Ana_OBJ.zip');
   const zo = leerZip(obj.buf);
-  const o = zo['brazo_Ana/brazo_Ana.obj'].toString('utf8'),
-    mtl = zo['brazo_Ana/brazo_Ana.mtl'].toString('utf8');
-  expect(o).toMatch(/^mtllib brazo_Ana\.mtl$/m);
+  const o = zo['brazo_derecho_Ana/brazo_derecho_Ana.obj'].toString('utf8'),
+    mtl = zo['brazo_derecho_Ana/brazo_derecho_Ana.mtl'].toString('utf8');
+  expect(o).toMatch(/^mtllib brazo_derecho_Ana\.mtl$/m);
   expect(o.match(/^v /gm).length).toBe(nV);
   expect(o.match(/^f /gm).length).toBeGreaterThan(nV);
   expect(o).not.toMatch(/NaN|Infinity/);
-  expect(mtl).toMatch(/map_Kd brazo_Ana\.png/);
-  expect(tamPNG(zo['brazo_Ana/brazo_Ana.png'])).not.toBeNull();
+  expect(mtl).toMatch(/map_Kd brazo_derecho_Ana\.png/);
+  expect(tamPNG(zo['brazo_derecho_Ana/brazo_derecho_Ana.png'])).not.toBeNull();
   // v17: la piel base se rellena por el contorno de las islas y su sangrado tiene el borde suave (alfa intermedia en una
   // franja de ≈ 1 px), no la escalera del trazo de 12 px por triángulo
-  await decodificar(page, zo['brazo_Ana/brazo_Ana.png']);
+  await decodificar(page, zo['brazo_derecho_Ana/brazo_derecho_Ana.png']);
   const piel = await page.evaluate(() => {
     const { d } = window.__png;
     let inter = 0,
@@ -250,9 +250,9 @@ test('descargas OBJ, capas y PNG 2D con contenido correcto', async ({ page }) =>
 
   // Capas PNG: guías de tatuaje y de medición, a la resolución de la textura
   const capas = await bajar('#dlCapas');
-  expect(capas.nombre).toBe('brazo_Ana_capas.zip');
+  expect(capas.nombre).toBe('brazo_derecho_Ana_capas.zip');
   const zc = leerZip(capas.buf);
-  for (const k of ['capas/brazo_Ana_guias.png', 'capas/brazo_Ana_guias_medicion.png']) {
+  for (const k of ['capas/brazo_derecho_Ana_guias.png', 'capas/brazo_derecho_Ana_guias_medicion.png']) {
     const t = tamPNG(zc[k]);
     expect(t, k).not.toBeNull();
     expect(t[0], k).toBe(t[1]);
@@ -516,6 +516,110 @@ async function comprobarMedidas(page, que) {
 }
 const hayWebGL2 = page => page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'));
 
+async function probarBrazoIzquierdo(page, context, movil = false) {
+  const errs = vigilarErrores(page);
+  const dialogos = [];
+  let aceptar = false;
+  page.on('dialog', async d => {
+    dialogos.push([d.type(), d.message()]);
+    await (aceptar ? d.accept() : d.dismiss());
+  });
+  // Ejercita la descarga directa también con la emulación táctil.
+  await page.addInitScript(() => Object.defineProperty(navigator, 'canShare', { value: () => false }));
+  await page.goto(S.url + '?debug');
+  await lista(page);
+  const derecha = page.getByRole('button', { name: 'Brazo derecho', exact: true }),
+    izquierda = page.getByRole('button', { name: 'Brazo izquierdo', exact: true });
+  await expect(derecha).toHaveAttribute('aria-pressed', 'true');
+  await expect(izquierda).toHaveAttribute('aria-pressed', 'false');
+  expect((await izquierda.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  await esperarSW(page);
+  await context.setOffline(true);
+  try {
+    await (movil ? izquierda.tap() : izquierda.click());
+    await expect(page).toHaveURL(/parte=brazo_izquierdo/);
+    await lista(page);
+  } finally {
+    await context.setOffline(false);
+  }
+  expect(dialogos).toEqual([]);
+  await expect(izquierda).toHaveAttribute('aria-pressed', 'true');
+  await expect(derecha).toHaveAttribute('aria-pressed', 'false');
+  await page.click('#ejemplo');
+  await moldear(page);
+  const molde = await page.evaluate(() => ({
+    lado: window.__v2d.api.base.meta.lado,
+    via: window.__result.via,
+    flips: window.__result.report.flips,
+    error: Math.max(...window.__result.report.rows.map(([, t, v]) => Math.abs(v - t))),
+  }));
+  expect(molde).toMatchObject({ lado: 'izquierdo', via: 'worker', flips: 0 });
+  expect(molde.error).toBeLessThan(0.05);
+
+  await page.setInputFiles('#fotoGal', { name: 'brazo.png', mimeType: 'image/png', buffer: fotoPNG() });
+  await expect(page.locator('#editor')).toBeVisible();
+  await recortar(page);
+  await comprobarMedidas(page, 'brazo izquierdo, lazo de la foto');
+  await derecha.click();
+  expect(dialogos).toEqual([['confirm', expect.stringContaining('se perderá la ficha abierta')]]);
+  await expect(izquierda).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#hombro_codo')).toHaveValue('32');
+  await expect(page.locator('#tatuajes .tat')).toHaveCount(3);
+  await expect(page.locator('#decals .decal')).toHaveCount(1);
+  await expect(page.locator('#fotoEditar')).toBeVisible();
+  await expect(page.locator('#dlUsdz')).toBeEnabled();
+
+  const bajar = async (id, nombre) => {
+    const [d] = await Promise.all([page.waitForEvent('download'), page.locator(id).click()]);
+    expect(d.suggestedFilename()).toBe(`brazo_izquierdo_Ejemplo${nombre}`);
+    return fs.readFileSync(await d.path());
+  };
+  await page.click('#btn2D');
+  await expect(page.getByRole('heading', { name: 'Brazo izquierdo' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Textura plana' })).toHaveAttribute('aria-pressed', 'true');
+  expect(tamPNG(await bajar('#dl2D', '_2d_textura.png'))).toEqual([2048, 2048]);
+  await page.click('button[data-m="sil"]');
+  const vistas = await page.evaluate(() => window.__v2d.cache.sil.views.map(v => [v.name, v.d[0], v.d[2]]));
+  expect(vistas.map(v => v[0])).toEqual(['Exterior', 'Frente', 'Interior', 'Espalda']);
+  expect(vistas[0][1]).toBeGreaterThan(0.9);
+  expect(vistas[2][1]).toBeLessThan(-0.9);
+  expect(vistas[1][2]).toBeGreaterThan(0.9);
+  expect(vistas[3][2]).toBeLessThan(-0.9);
+  expect(tamPNG(await bajar('#dl2D', '_2d_siluetas.png'))).not.toBeNull();
+  await page.getByRole('button', { name: /Ver en 3D/ }).click();
+  await expect(page.locator('#viewer canvas').first()).toBeVisible();
+  await expect(page.locator('#lado2D')).toBeHidden();
+
+  await page.check('#expMed');
+  const capas = leerZip(await bajar('#dlCapas', '_capas.zip'));
+  const res = movil ? 2048 : 4096;
+  for (const capa of ['guias', 'guias_medicion', 'tatuaje'])
+    expect(tamPNG(capas[`capas/brazo_izquierdo_Ejemplo_${capa}.png`])).toEqual([res, res]);
+  expect(capas['capas/LEEME_capas.txt'].toString()).toContain('Brazo izquierdo');
+  const obj = leerZip(await bajar('#dlObj', '_OBJ.zip'));
+  expect(obj['brazo_izquierdo_Ejemplo/brazo_izquierdo_Ejemplo.obj'].toString()).toContain('o brazo_izquierdo_Ejemplo');
+  const usd = abrirUSDZ(await bajar('#dlUsdz', '.usdz'));
+  expect(usd['brazo_izquierdo_Ejemplo.usda'].data.toString()).toContain('defaultPrim = "brazo_izquierdo_Ejemplo"');
+  expect(tamPNG(usd['textures/piel.png'].data)).toEqual([res, res]);
+
+  aceptar = true;
+  await derecha.click();
+  await expect(page).toHaveURL(/parte=brazo_derecho/);
+  await lista(page);
+  await expect(derecha).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#hombro_codo')).toHaveValue('');
+  await expect(page.locator('#decals .decal')).toHaveCount(0);
+  expect(dialogos.map(([tipo]) => tipo)).toEqual(['confirm', 'confirm']); // sin un segundo aviso beforeunload
+  expect(errs).toEqual([]);
+}
+
+test('v18: brazo izquierdo, recorte 8 × 10, vistas, exportaciones y confirmación de cambio', async ({
+  page,
+  context,
+}) => {
+  await probarBrazoIzquierdo(page, context);
+});
+
 test('foto: cuentagotas → tono, lazo holgado, colocar a X cm y mover en 2D', async ({ page, browserName }) => {
   const errs = vigilarErrores(page);
   await abrirFoto(page, '?debug');
@@ -578,8 +682,8 @@ test('foto: cuentagotas → tono, lazo holgado, colocar a X cm y mover en 2D', a
   // H42: con recortes, las capas se exportan a 4096 px donde cabe (Chromium sí; si no, 2048), todas del mismo tamaño
   const [dlc] = await Promise.all([page.waitForEvent('download'), page.click('#dlCapas')]);
   const zc = leerZip(fs.readFileSync(await dlc.path())),
-    tTat = tamPNG(zc['capas/brazo_Ejemplo_tatuaje.png']),
-    tGuias = tamPNG(zc['capas/brazo_Ejemplo_guias.png']);
+    tTat = tamPNG(zc['capas/brazo_derecho_Ejemplo_tatuaje.png']),
+    tGuias = tamPNG(zc['capas/brazo_derecho_Ejemplo_guias.png']);
   console.log(`e2e exportación: tatuaje ${tTat.join('×')} px, guías ${tGuias.join('×')} px`);
   expect(tTat).toEqual(tGuias);
   expect([2048, 4096]).toContain(tTat[0]);
@@ -1034,6 +1138,9 @@ const { defaultBrowserType, ...iphone } = devices['iPhone 15']; // eslint-disabl
 test.describe('iPhone', () => {
   test.use(iphone);
   test.skip(({ browserName }) => browserName !== 'webkit', 'emulación de iPhone sólo en WebKit');
+  test('v18: brazo izquierdo desde el selector táctil, recorte, vistas y exportaciones', async ({ page, context }) => {
+    await probarBrazoIzquierdo(page, context, true);
+  });
   test('un dedo hace scroll; aviso «Usa dos dedos para girar»', async ({ page }) => {
     await page.goto(S.url);
     await lista(page);

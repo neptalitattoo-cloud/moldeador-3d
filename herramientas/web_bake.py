@@ -27,6 +27,7 @@ ESTACIONES = {'S_WR': 'muneca', 'S_EL': 'codo', 'S_AX': 'axila'}  # estación �
 out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1]) if '--out' in sys.argv else fm.REPO / 'data'
 previo = fm.REPO / 'data' / f'{PARTE}.json'
 meta_previo = json.loads(previo.read_text()) if previo.exists() else {}
+lado = (fm.JOINTS or {}).get('lado') or meta_previo.get('lado') or fm.LADO
 
 V0, VT, F, FT = fm.V0, fm.VT, fm.F, fm.FT
 # UV desde el OBJ fuente: astillas soldadas a su isla, borde del brazo alisado y triángulos invertidos desenredados (las
@@ -39,7 +40,7 @@ else:
     uv_inf['final'] = uv_inf['invertidos']
 if uv_inf['final']:
     sys.exit(f'UV sin reparar: {uv_inf}')
-ISLAS = uvfix.nombrar_islas(V0, F, VT, FT)
+ISLAS = uvfix.nombrar_islas(V0, F, VT, FT, lado=lado)
 M = fm.measure(V0)
 C, T, ss = M['C'], M['T'], M['ss']
 s_v, off = M['s_v'], M['off']
@@ -54,7 +55,6 @@ else:
     est = {k: meta_previo[k] for k in ESTACIONES}
 S_AX, S_EL, S_WR = est['S_AX'], est['S_EL'], est['S_WR']
 assert S_WR < S_EL < S_AX < s_tip, (est, s_tip)
-lado = (fm.JOINTS or {}).get('lado') or meta_previo.get('lado') or fm.LADO
 fuente = (fm.JOINTS or {}).get('fuente') or meta_previo.get('fuente') or FUENTE
 
 # Conjuntos de la línea externa (misma regla que fit_measures.measure)
@@ -83,10 +83,10 @@ wc, t = C[jw], -T[jw]
 a = hm.frame(V0, wc, t)
 HL0 = float(((V0 - wc) @ a).max())
 
-# Direcciones de la vista 2D (horizontales): lateral externa y posterior (= externa × Y)
+# Direcciones horizontales de la vista 2D: al cruzar con Y, el signo depende del lado.
 d_out = np.array([od0[0], 0.0, od0[2]])
 d_out /= np.linalg.norm(d_out)
-d_back = np.cross(d_out, [0.0, 1.0, 0.0])
+d_back = np.cross(d_out, [0.0, -1.0 if lado == 'izquierdo' else 1.0, 0.0])
 
 meta = dict(
     part=PARTE,

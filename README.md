@@ -1,6 +1,6 @@
 # Moldeador 3D
 
-Static web tool (Spanish UI) that reshapes a 3D right arm to a client's measurements and exports it for **Procreate 3D** (iPad/iPhone).
+Static web tool (Spanish UI) that reshapes a 3D arm to a client's measurements and exports it for **Procreate 3D** (iPad/iPhone).
 
 - Enter the measurements (cm) → **Moldear** → download **USDZ** (Y up, cm) or **OBJ + MTL + PNG**.
 - Skin base layer is painted only inside the arm/hand UV islands (filled by their outlines, soft 6 px bleed, transparent outside).
@@ -73,6 +73,12 @@ Static web tool (Spanish UI) that reshapes a 3D right arm to a client's measurem
 - Flat view and its PNG: one antialiased path per island (≤ 0.9 px from the true border at 2048), redrawn as vectors when zooming; skin base filled by those outlines with a soft 6 px bleed (no more 12 px per-triangle stroke teeth).
 - Silhouettes: plain skin (no fused ink/guides), rendered at devicePixelRatio × zoom (16 MP cap for iOS), no facets without WebGL, same border/shadow; same in the PNG.
 - OBJ/USDA UVs are written with 6 decimals. 8 × 10 shape accuracy: arm 3.5/7.3 %, lower forearm 2.7/5.0 %, near the elbow 1.1/1.7 %, deltoid 4.3/7.9 % one cm lower than before (the 5 cm shoulder top cut flattens the top of the shoulder: real loss, loosen `HBM_TOP_CUT` next time).
+
+## Novedades v18
+
+- El selector **Brazo derecho / Brazo izquierdo** abre la ficha del lado elegido. También se puede abrir directamente con `?parte=brazo_izquierdo`. Si ya editaste la ficha, **Cancelar** conserva el trabajo y **Aceptar** abre una ficha nueva.
+- El izquierdo es el reflejo de la malla HBM CC0. Ambos lados usan los mismos archivos de datos. El izquierdo tiene su propio mapa UV reflejado, con el pulgar al otro lado, y admite las mismas medidas, herramientas de foto y exportaciones a Procreate.
+- La vista 2D y sus PNG llevan el nombre del brazo. El lado también figura en los nombres de los USDZ, ZIP de OBJ y ZIP de capas, incluidos los PNG de las capas.
 
 ## Run locally
 ```

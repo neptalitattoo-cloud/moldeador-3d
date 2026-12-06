@@ -2,7 +2,7 @@
 //  - promedio robusto de color (cuentagotas)
 //  - borde suave de un recorte (desenfoque de la máscara)
 //  - carta de la superficie del brazo: (cm desde el hombro, cm alrededor del brazo) ↔ UV, para colocar tatuajes
-import { gauss1d, dot, cross, norm, verticesOnlyIn } from './core.js?v=17';
+import { gauss1d, dot, cross, norm, verticesOnlyIn, armDirections } from './core.js?v=18';
 
 // ---------- color ----------
 export const hex = (r, g, b) => '#' + [r, g, b].map(x => Math.round(x).toString(16).padStart(2, '0')).join('');
@@ -584,8 +584,8 @@ export function surfaceChart(base, P, tape) {
     cz[j] += P[3 * i + 2];
     cnt[j]++;
   }
-  const outer = m.dir_outer || [-1, 0, 0],
-    front = (m.dir_back || [0, 0, -1]).map(v => -v);
+  const { outer, back } = armDirections(m);
+  const front = back.map(v => -v);
   const frames = (js, SIG = 3) => {
     const sm = c =>
       gauss1d(

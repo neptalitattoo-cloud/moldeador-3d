@@ -3,7 +3,9 @@
 import json
 import os
 import pathlib
+import subprocess
 import sys
+import tempfile
 import unittest
 
 RAIZ = pathlib.Path(__file__).resolve().parent.parent
@@ -11,6 +13,7 @@ sys.path.insert(0, str(RAIZ / 'herramientas' / 'lib'))
 os.environ.pop('MOLDEADOR_SRC_OBJ', None)  # siempre la malla del repo
 import fit_measures as fm  # noqa: E402
 import numpy as np  # noqa: E402
+import uvfix  # noqa: E402
 
 
 class LoadBase(unittest.TestCase):
@@ -42,6 +45,47 @@ class LoadBase(unittest.TestCase):
         o, b = np.array(meta['dir_outer']), np.array(meta['dir_back'])
         self.assertAlmostEqual(np.linalg.norm(o), 1, places=4)
         self.assertAlmostEqual(abs(o @ b), 0, places=4)
+
+    def test_base_izquierda_reflejada_y_medidas_independientes(self):
+        md, d = fm.load_base_arrays()
+        mi, i = fm.load_base_arrays(lado='izquierdo')
+        self.assertEqual(mi['lado'], 'izquierdo')
+        self.assertEqual(mi['part'], 'brazo_izquierdo')
+        for k in ('V0', 'C', 'T', 'off'):
+            np.testing.assert_array_equal(i[k], d[k] * [-1, 1, 1])
+        for k in ('F', 'FT'):
+            np.testing.assert_array_equal(i[k], d[k][:, [0, 2, 1]])
+        np.testing.assert_array_equal(i['VT'][:, 0], 1 - d['VT'][:, 0].astype(np.float64))
+        tri = i['VT'][i['FT']]
+        u, v = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+        self.assertTrue(np.all(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0] > 0))
+        islas = uvfix.nombrar_islas(i['V0'], i['F'], i['VT'], i['FT'], res=64, lado='izquierdo')
+        self.assertEqual([(x['clave'], x['cara']) for x in islas], [(x['clave'], x['cara']) for x in mi['islas']])
+        medidas = [fm.measure(b['V0'], caras=b['F'], lm=m['lm']) for m, b in ((md, d), (mi, i))]
+        for k in ('S_AX', 'S_EL', 'S_WR'):
+            self.assertEqual(md[k], mi[k])
+            for f in ('circ', 'tape'):
+                self.assertAlmostEqual(medidas[0][f](md[k]), medidas[1][f](mi[k]), delta=0.01)
+
+    def test_usdz_izquierdo_se_valida_con_sus_uv_y_caras(self):
+        from PIL import Image
+
+        sys.path.insert(0, str(RAIZ / 'herramientas'))
+        from usdz_writer import write_usdz
+
+        V, VT, F, FT, _ = fm.load_base(lado='izquierdo')
+        with tempfile.TemporaryDirectory() as tmp:
+            png = pathlib.Path(tmp) / 'piel.png'
+            usdz = pathlib.Path(tmp) / 'brazo_izquierdo.usdz'
+            Image.new('RGB', (1, 1), (224, 172, 150)).save(png)
+            self.assertTrue(write_usdz(V, VT, F, FT, png, usdz, 'brazo_izquierdo'))
+            for lado, codigo in (('izquierdo', 0), ('derecho', 1)):
+                proc = subprocess.run(
+                    [sys.executable, str(RAIZ / 'herramientas' / 'validar_usdz.py'), '--lado', lado, str(usdz)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, codigo, proc.stdout + proc.stderr)
 
 
 class VersionSw(unittest.TestCase):

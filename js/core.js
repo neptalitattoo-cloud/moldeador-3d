@@ -224,7 +224,7 @@ const smooth = x => {
 };
 
 // ---------- base ----------
-export function loadBase(meta, buffer) {
+export function loadBase(meta, buffer, espejo = false) {
   const B = {};
   for (const [k, [o, n, dt]] of Object.entries(meta.blobs))
     B[k] = dt.includes('f') ? new Float32Array(buffer, o, n) : new Uint32Array(buffer, o, n);
@@ -239,7 +239,55 @@ export function loadBase(meta, buffer) {
     base.merStart.push(acc);
     acc += c;
   }
-  return base;
+  return espejo ? mirrorBase(base) : base;
+}
+
+export function armDirections(meta) {
+  return {
+    outer: meta.dir_outer || [meta.lado === 'izquierdo' ? 1 : -1, 0, 0],
+    back: meta.dir_back || [0, 0, -1],
+  };
+}
+
+// Reflexión en el plano sagital. F y FT se permutan juntos, incluidas las coordenadas baricéntricas de lm.
+export function mirrorBase(base) {
+  const m = base.meta,
+    lado = m.lado === 'izquierdo' ? 'derecho' : 'izquierdo',
+    { outer, back } = armDirections(m),
+    reflect = ([x, y, z]) => [-x, y, z];
+  const meta = {
+    ...m,
+    part: `brazo_${lado}`,
+    lado,
+    hand_a: reflect(m.hand_a),
+    dir_outer: reflect(outer),
+    // La reflexión conserva el sentido anatómico de «espalda» y cambia la quiralidad de externa × arriba.
+    dir_back: reflect(back),
+  };
+  if (m.lm) meta.lm = Object.fromEntries(Object.entries(m.lm).map(([k, [f, a, b, c]]) => [k, [f, a, c, b]]));
+  if (m.islas)
+    meta.islas = m.islas.map(({ caja: [u0, v0, u1, v1], etiqueta: [u, v], ...info }) => ({
+      ...info,
+      caja: [1 - u1, v0, 1 - u0, v1],
+      etiqueta: [1 - u, v],
+    }));
+  const B = { meta };
+  for (const k of Object.keys(m.blobs)) B[k] = base[k];
+  for (const k of ['V0', 'off', 'C', 'T']) {
+    B[k] = base[k].slice();
+    for (let i = 0; i < B[k].length; i += 3) B[k][i] = -B[k][i];
+  }
+  for (const k of ['F', 'FT']) {
+    B[k] = base[k].slice();
+    for (let i = 0; i < B[k].length; i += 3) [B[k][i + 1], B[k][i + 2]] = [B[k][i + 2], B[k][i + 1]];
+  }
+  // La resta en doble precisión permite recuperar las UV float32 del horneado al reflejar de vuelta.
+  B.VT = lado === 'izquierdo' ? Float64Array.from(base.VT) : new Float32Array(base.VT.length);
+  for (let i = 0; i < B.VT.length; i += 2) {
+    B.VT[i] = 1 - base.VT[i];
+    B.VT[i + 1] = base.VT[i + 1];
+  }
+  return { ...B, order: base.order, svSorted: base.svSorted, merStart: base.merStart };
 }
 // ---------- islas UV (componentes conexos de FT) ----------
 // Isla de cada cara, en el orden de meta.islas (Brazo, Tapa del hombro, Dorso de la mano, Palma: los nombra el horneado

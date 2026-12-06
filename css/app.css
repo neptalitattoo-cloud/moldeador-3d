@@ -92,10 +92,7 @@ select {
   background-repeat: no-repeat;
   background-position: right 10px center;
 }
-.row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+.fila-cliente {
   margin-bottom: 10px;
 }
 .tat {
@@ -267,6 +264,35 @@ td.bad {
   background: #ff3d9a;
   color: #1d1b1a;
   font-weight: 700;
+}
+#parte {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-bottom: 10px;
+  border-color: var(--acc);
+}
+#parte button {
+  min-height: 48px;
+  padding: 8px;
+  font-size: 15px;
+  color: var(--ink);
+}
+#parte button[aria-pressed='true'] {
+  background: var(--acc);
+  color: var(--bg);
+}
+#parte button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+}
+#lado2D {
+  width: 100%;
+  margin: 0;
+  padding: 3px 8px;
+  font-size: 14px;
+  color: #fff;
+  background: #2b2724;
+  border-radius: 6px;
 }
 canvas.v2d {
   position: absolute;

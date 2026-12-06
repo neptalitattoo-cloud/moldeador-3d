@@ -1,5 +1,6 @@
 # Comprobación independiente (Python) de un OBJ/USDZ exportado por la web.
-# Uso: python3 herramientas/web_check.py brazo_X_OBJ.zip brazo_X.usdz
+# Uso: python3 herramientas/web_check.py [--lado izquierdo] brazo_X_OBJ.zip brazo_X.usdz
+import argparse
 import json
 import os
 import pathlib
@@ -19,23 +20,30 @@ SLICE_MATCH = 0.3  # cm: ventana para encontrar la estación equivalente en la m
 TAPE_STEP = 0.05  # cm: paso para invertir la cinta (cinta → posición s)
 ZIP_ALIGN = 64  # bytes: alineación que exige USDZ
 
-objzip, usdz = sys.argv[1], sys.argv[2]
-meta = json.loads((fm.REPO / 'data' / 'brazo_derecho.json').read_text())
+parser = argparse.ArgumentParser(description='Comprueba las medidas y la topología de un brazo exportado por la web.')
+parser.add_argument('objzip')
+parser.add_argument('usdz')
+parser.add_argument('--lado', choices=fm.LADOS, default='derecho')
+args = parser.parse_args()
+meta, base = fm.load_base_arrays(lado=args.lado)
+V0, mb = base['V0'].astype(np.float64), base['mer']
 S_AX, S_EL, S_WR = meta['S_AX'], meta['S_EL'], meta['S_WR']  # estaciones axila, codo y muñeca (s en cm)
 
-z = zipfile.ZipFile(objzip)
+z = zipfile.ZipFile(args.objzip)
 obj_name = [n for n in z.namelist() if n.endswith('.obj')][0]
 with tempfile.TemporaryDirectory() as td:
     tmp = os.path.join(td, 'export.obj')
     with open(tmp, 'wb') as fh:
         fh.write(z.read(obj_name))
     V, VT, F, FT = load_obj(tmp)
-assert len(V) == len(fm.V0) and (F == fm.F).all() and np.abs(VT - fm.VT).max() < 1e-4 and (FT == fm.FT).all(), (
-    'topology/UV changed'
-)
-s0 = fm.measure(fm.V0)['s_v']
-mer_off, mer_count = meta['blobs']['mer'][:2]
-mb = np.fromfile(fm.REPO / 'data' / 'brazo_derecho.bin', dtype='<u4', offset=mer_off, count=mer_count)
+assert (
+    V.shape == V0.shape
+    and np.array_equal(F, base['F'])
+    and VT.shape == base['VT'].shape
+    and np.abs(VT - base['VT']).max() < 1e-4
+    and np.array_equal(FT, base['FT'])
+), 'La topología o las UV no coinciden con la base del lado indicado.'
+s0 = fm.measure(V0, caras=base['F'], lm=meta['lm'])['s_v']
 
 # (A) Independiente: cinta por la línea externa (mismos vértices que en la base)
 #     + contorno en el plano propio del anillo (PCA).
@@ -77,7 +85,7 @@ A = dict(
 )
 
 # (B) Convención de fit_measures (centro reajustado por polinomio).
-M = fm.measure(V)
+M = fm.measure(V, caras=F, lm=meta['lm'])
 
 
 def news(s):
@@ -106,11 +114,11 @@ B = dict(
 )
 
 # Caras invertidas respecto a la base y alineación de los archivos dentro del USDZ.
-n0 = np.cross(fm.V0[F[:, 1]] - fm.V0[F[:, 0]], fm.V0[F[:, 2]] - fm.V0[F[:, 0]])
+n0 = np.cross(V0[F[:, 1]] - V0[F[:, 0]], V0[F[:, 2]] - V0[F[:, 0]])
 n1 = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
-raw = pathlib.Path(usdz).read_bytes()
+raw = pathlib.Path(args.usdz).read_bytes()
 entries = []
-for i in zipfile.ZipFile(usdz).infolist():
+for i in zipfile.ZipFile(args.usdz).infolist():
     n, e = struct.unpack('<HH', raw[i.header_offset + 26 : i.header_offset + 30])
     entries.append((i.filename, i.compress_type, (i.header_offset + 30 + n + e) % ZIP_ALIGN))
 print(

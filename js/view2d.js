@@ -1,6 +1,6 @@
 // Vista 2D: (a) textura plana con capas y guías, (b) siluetas ortográficas del brazo ajustado con medidas.
 // Zoom con pellizco / rueda, arrastrar para mover, doble toque para encajar.
-import { dot, cross, norm, smoothUVLoops } from './core.js?v=17';
+import { dot, cross, norm, smoothUVLoops } from './core.js?v=18';
 const PINK = '#ff3d9a',
   PINK_D = '#d81b72',
   HI = '#ffc400',
@@ -638,8 +638,7 @@ export class View2D {
       F = base.F,
       n = m.nV,
       up = [0, 1, 0];
-    const o = m.dir_outer || [-1, 0, 0],
-      b = m.dir_back || [0, 0, -1];
+    const { outer: o, back: b } = api.K.armDirections(m);
     const views = [
       ['Exterior', o],
       ['Frente', neg(b)],
@@ -735,7 +734,7 @@ export class View2D {
     g.font = `400 ${Math.round(0.8 * ppcm)}px -apple-system,Helvetica,Arial,sans-serif`;
     g.fillStyle = '#6b625b';
     g.fillText(
-      'Brazo derecho ajustado a las medidas · los números coinciden con la ficha · líneas discontinuas = cara oculta',
+      `${api.partName} · los números coinciden con la ficha · líneas discontinuas = cara oculta`,
       1 * ppcm,
       3.7 * ppcm,
     );
@@ -946,6 +945,9 @@ export class View2D {
           const e = pc.info && pc.info.etiqueta;
           if (e) this._label(g, pc.info.nombre, e[0] * W, (1 - e[1]) * H, Math.round(22 * sc));
         }
+      const brazo = this.api.base.meta.islas?.find(isla => isla.clave === 'brazo');
+      const x = brazo ? ((brazo.caja[0] + brazo.caja[2]) / 2) * W : W / 2;
+      this._label(g, this.api.partName, x, H - Math.min(42 * sc, 0.035 * H), 30 * sc);
       return c;
     }
     const sil = this.renderSil(28, 4),

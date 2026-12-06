@@ -4,6 +4,7 @@ import sys
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent / 'lib'))
 import json
 import os
+from argparse import ArgumentParser
 
 import fit_measures as fm
 import numpy as np
@@ -11,13 +12,16 @@ import uvfix
 from PIL import Image, ImageDraw
 from scipy import ndimage as ndi
 
-# Uso: python3 herramientas/split_layers.py textura_pintada.png carpeta_salida/
+# Uso: python3 herramientas/split_layers.py [--lado izquierdo] textura_pintada.png carpeta_salida/
 # (usa los UV de la malla base del repo)
-if len(sys.argv) < 3:
-    sys.exit('Uso: split_layers.py textura.png carpeta_salida/')
-SRC, OUT = sys.argv[1], os.path.join(sys.argv[2], '')
+parser = ArgumentParser(description='Separa la piel y la tinta de una textura pintada sobre el UV del brazo indicado.')
+parser.add_argument('textura')
+parser.add_argument('salida')
+parser.add_argument('--lado', choices=fm.LADOS, default='derecho')
+args = parser.parse_args()
+SRC, OUT = args.textura, os.path.join(args.salida, '')
 os.makedirs(OUT, exist_ok=True)
-VT, F, FT = fm.VT, fm.F, fm.FT
+_, VT, _, FT, meta = fm.load_base(lado=args.lado)
 im = np.asarray(Image.open(SRC).convert('RGB')).astype(np.float64)
 H, W, _ = im.shape
 # 1) máscara de islas UV con alfa suave en el contorno: triángulos dibujados a SS× y reducidos con media de caja
@@ -35,7 +39,7 @@ Image.fromarray(np.round(cov * 255).astype(np.uint8)).save(OUT + 'mascara_islas_
 hsv = np.asarray(Image.open(SRC).convert('RGB').convert('HSV')).astype(float)
 # manos = islas «dorso» y «palma» del meta horneado (antes «u > 0,48», que sólo valía para el atlas anterior a v17)
 _, lab = uvfix.islas(FT, len(VT))
-meta_islas = fm.load_base()[4].get('islas', [])
+meta_islas = meta.get('islas', [])
 de_mano = {lab[x['cara']] for x in meta_islas if x['clave'] in ('dorso', 'palma')}
 mm = Image.new('L', (W, H), 0)
 dm = ImageDraw.Draw(mm)

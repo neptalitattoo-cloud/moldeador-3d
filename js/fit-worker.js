@@ -1,10 +1,10 @@
 // Ejecuta K.fit fuera del hilo principal (core.js no usa el DOM).
-import * as K from './core.js?v=17';
+import * as K from './core.js?v=18';
 let base = null;
 self.onmessage = ({ data: msg }) => {
   if (msg.type === 'init') {
     try {
-      base = K.loadBase(msg.meta, msg.buf);
+      base = K.loadBase(msg.meta, msg.buf, msg.espejo);
       self.postMessage({ type: 'ready' });
     } catch (e) {
       self.postMessage({ type: 'fatal', message: e.message });

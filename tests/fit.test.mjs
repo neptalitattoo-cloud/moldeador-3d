@@ -205,12 +205,96 @@ test('partes: ?parte= abre una parte activa; desconocida o inactiva → la prime
   const { PARTS, partFromQuery } = await import('../js/parts.js');
   assert.equal(partFromQuery(''), 'brazo_derecho');
   assert.equal(partFromQuery('?parte=brazo_derecho'), 'brazo_derecho');
-  assert.equal(partFromQuery('?parte=brazo_izquierdo'), 'brazo_derecho'); // aún no activo
+  assert.equal(partFromQuery('?parte=brazo_izquierdo'), 'brazo_izquierdo');
+  assert.equal(partFromQuery('?parte=pierna'), 'brazo_derecho');
   assert.equal(partFromQuery('?parte=__proto__'), 'brazo_derecho');
   for (const p of Object.values(PARTS).filter(q => q.activo)) {
     assert.ok(p.data && p.largos.length && p.contornos.length, p.nombre);
     assert.ok(fs.existsSync(r(p.data + '.json')) && fs.existsSync(r(p.data + '.bin')), p.data);
   }
-  // el brazo izquierdo reutiliza los campos del derecho: sólo cambian nombre, malla y «activo»
+  assert.equal(PARTS.brazo_izquierdo.data, PARTS.brazo_derecho.data);
+  assert.equal(PARTS.brazo_izquierdo.version, PARTS.brazo_derecho.version);
   assert.deepEqual(PARTS.brazo_izquierdo.largos, PARTS.brazo_derecho.largos);
+});
+
+const izquierda = K.mirrorBase(base);
+const refleja = (v, i) => (i % 3 ? v : -v);
+const cerca = (a, b, tol) => {
+  assert.equal(a.length, b.length);
+  const max = a.reduce((d, v, i) => Math.max(d, Math.abs(v - b[i])), 0);
+  assert.ok(max <= tol, `diferencia máxima ${max} > ${tol}`);
+};
+
+test('mirrorBase es involutivo, sin modificar la base ni reutilizar sus cachés UV', () => {
+  assert.equal(izquierda.meta.lado, 'izquierdo');
+  assert.equal(izquierda.meta.part, 'brazo_izquierdo');
+  for (const k of ['V0', 'off', 'C', 'T']) assert.deepEqual(izquierda[k], base[k].map(refleja));
+  for (const k of ['hand_a', 'dir_outer', 'dir_back']) assert.deepEqual(izquierda.meta[k], meta[k].map(refleja));
+  assert.ok(izquierda.meta.dir_outer[0] > 0 && izquierda.meta.dir_back[2] < 0);
+  const original = K.loadBase(meta, bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.byteLength));
+  K.uvIslands(izquierda);
+  const vuelta = K.mirrorBase(izquierda);
+  assert.equal(vuelta._islas, undefined);
+  for (const k of Object.keys(meta.blobs)) {
+    assert.deepEqual(vuelta[k], original[k], k);
+    assert.deepEqual(base[k], original[k], k);
+  }
+  const { islas: islasVuelta, ...metaVuelta } = vuelta.meta;
+  const { islas, ...metaOriginal } = original.meta;
+  assert.deepEqual(metaVuelta, metaOriginal);
+  islas.forEach(({ caja, etiqueta }, i) => {
+    const izq = izquierda.meta.islas[i];
+    cerca(izq.caja, [1 - caja[2], caja[1], 1 - caja[0], caja[3]], 0);
+    cerca(izq.etiqueta, [1 - etiqueta[0], etiqueta[1]], 0);
+    cerca(islasVuelta[i].caja, caja, 1e-15);
+    cerca(islasVuelta[i].etiqueta, etiqueta, 1e-15);
+  });
+});
+
+test('espejo con caras y normales hacia fuera, y atlas sin triángulos UV invertidos aun al exportar', () => {
+  for (const k of ['F', 'FT'])
+    for (let i = 0; i < base[k].length; i += 3)
+      assert.deepEqual([...izquierda[k].subarray(i, i + 3)], [base[k][i], base[k][i + 2], base[k][i + 1]]);
+  const N = K.vertexNormals(base, base.V0),
+    Ni = K.vertexNormals(izquierda, izquierda.V0);
+  cerca(Ni, N.map(refleja), 1e-6);
+  let volumen6 = 0;
+  const { V0, VT, F, FT } = izquierda;
+  for (let i = 0; i < F.length; i += 3) {
+    const [a, b, c] = F.subarray(i, i + 3).map(v => 3 * v);
+    volumen6 += K.dot(V0.subarray(a, a + 3), K.cross(V0.subarray(b, b + 3), V0.subarray(c, c + 3)));
+    const [u, v, w] = FT.subarray(i, i + 3).map(t => 2 * t);
+    const area = q => (q(v) - q(u)) * (q(w + 1) - q(u + 1)) - (q(v + 1) - q(u + 1)) * (q(w) - q(u));
+    assert.ok(area(j => VT[j]) > 0 && area(j => Math.round(VT[j] * 1e6)) > 0, `UV cara ${i / 3}`);
+  }
+  assert.ok(volumen6 > 0, 'volumen con orientación hacia fuera');
+  const posicion = ({ F, V0 }, [f, ...pesos]) =>
+    [0, 1, 2].map(c => pesos.reduce((s, p, i) => s + p * V0[3 * F[3 * f + i] + c], 0));
+  const ref = [meta.lm.ref_lateral[0], 0.1, 0.3, 0.6];
+  const conPesos = K.mirrorBase({ ...base, meta: { ...meta, lm: { ref_lateral: ref } } });
+  cerca(posicion(conPesos, conPesos.meta.lm.ref_lateral), posicion(base, ref).map(refleja), 1e-12);
+});
+
+test('el ejemplo y la base del izquierdo conservan estaciones, cintas, contornos y ajuste a 0,01 cm', () => {
+  const moldeado = K.fit(izquierda, EJ);
+  assert.equal(moldeado.report.flips, 0);
+  cerca(moldeado.P, fitEj.P.map(refleja), 0.01);
+  cerca(
+    moldeado.report.rows.map(r => r[2]),
+    fitEj.report.rows.map(r => r[2]),
+    0.01,
+  );
+  for (const [PD, PI] of [
+    [base.V0, izquierda.V0],
+    [fitEj.P, moldeado.P],
+  ]) {
+    const derecha = K.stationS(base, PD),
+      izq = K.stationS(izquierda, PI);
+    cerca(izq.tp.S, derecha.tp.S, 0.01);
+    cerca(izq.tp.D, derecha.tp.D, 0.01);
+    cerca(izq.tp.pts.flat(), derecha.tp.pts.flat().map(refleja), 0.01);
+    cerca(Object.values(izq.s), Object.values(derecha.s), 0.01);
+    for (const k of Object.keys(derecha.s))
+      cerca([K.circAt(izquierda, PI, izq.s[k])], [K.circAt(base, PD, derecha.s[k])], 0.01);
+  }
 });

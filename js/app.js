@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
-import { zipSync } from '../vendor/fflate.js?v=17';
-import * as K from './core.js?v=17';
-import { PARTS, partFromQuery } from './parts.js?v=17';
-import { View2D } from './view2d.js?v=17';
-import { FotoEditor } from './editor.js?v=17';
-import * as FO from './foto.js?v=17';
-import { DecalGL } from './decalgl.js?v=17';
+import { zipSync } from '../vendor/fflate.js?v=18';
+import * as K from './core.js?v=18';
+import { PARTS, partFromQuery } from './parts.js?v=18';
+import { View2D } from './view2d.js?v=18';
+import { FotoEditor } from './editor.js?v=18';
+import * as FO from './foto.js?v=18';
+import { DecalGL } from './decalgl.js?v=18';
 
 // ---------- entorno y utilidades ----------
 const $ = id => document.getElementById(id);
@@ -46,6 +46,8 @@ const TATTOO_BLUE = '#1e7fd8',
 
 const PART_ID = partFromQuery(location.search),
   part = PARTS[PART_ID];
+let fichaEditada = false,
+  cambiandoBrazo = false;
 let base = null,
   result = null,
   resultKey = null;
@@ -66,20 +68,29 @@ function num(id) {
   return Number.isFinite(v) ? v : NaN;
 }
 function buildForm() {
-  const sel = $('parte');
-  for (const [k, p] of Object.entries(PARTS)) {
-    const o = new Option(p.nombre, k);
-    o.disabled = !p.activo;
-    sel.add(o);
+  for (const [id, p] of Object.entries(PARTS)) {
+    if (!p.activo) continue;
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: p.nombre });
+    b.setAttribute('aria-pressed', id === PART_ID);
+    b.onclick = () => {
+      if (id === PART_ID) return;
+      if (
+        fichaEditada &&
+        !confirm(
+          `Al cambiar a «${p.nombre}» se perderá la ficha abierta, incluida la foto y los recortes. ¿Cambiar de brazo?`,
+        )
+      )
+        return;
+      const u = new URL(location.href);
+      u.searchParams.set('parte', id);
+      cambiandoBrazo = true;
+      location.assign(u.href);
+    };
+    $('parte').append(b);
   }
-  sel.value = PART_ID;
-  sel.onchange = () => {
-    // otra parte = otra malla base: se recarga con ?parte=<clave> (el formulario se rehace con sus campos)
-    if (sel.value === PART_ID || !PARTS[sel.value]?.activo) return;
-    const u = new URL(location.href);
-    u.searchParams.set('parte', sel.value);
-    location.assign(u.href);
-  };
+  addEventListener('pageshow', () => {
+    cambiandoBrazo = false;
+  });
   const mk = (box, list) =>
     list.forEach(([id, lab, ej]) => {
       const [lo, hi] = K.RANGOS[id] || [1, 200];
@@ -129,6 +140,7 @@ function buildForm() {
   $('ejemplo').onclick = loadExample;
 }
 function loadExample() {
+  fichaEditada = true;
   const ej = part.ejemplo || {};
   for (const [id, , v] of [...part.largos, ...part.contornos]) $(id).value = v;
   $('largo_mano').value = ej.largo_mano ?? '';
@@ -147,6 +159,7 @@ const bordesTxt = (arriba, abajo) =>
   abajo == null ? `arriba ${fmtCm(arriba)} cm` : `arriba ${fmtCm(arriba)} · abajo ${fmtCm(abajo)} cm`;
 const numCampo = el => parseFloat(el.value.replace(',', '.'));
 function addTat(n, d, w) {
+  fichaEditada = true;
   const div = document.createElement('div');
   div.className = 'tat';
   const rango = Object.assign(document.createElement('small'), { className: 'hint t-rango' });
@@ -1209,7 +1222,7 @@ function buildGuides(P) {
     pWr = merAt(m.S_WR);
   const seg1 = mer(m.S_EL, m.s_tip),
     seg2 = mer(m.S_WR, m.S_EL);
-  const out = m.dir_outer || [-1, 0, 0]; // lado externo (−X en el brazo derecho, +X en el izquierdo)
+  const { outer: out } = K.armDirections(m);
   const mid = seg => {
     const q = seg[Math.floor(seg.length / 2)];
     return [q[0] + 4.5 * out[0], q[1], q[2] + 4.5 * out[2]];
@@ -1349,7 +1362,7 @@ let workerInit = null;
 function startWorker(meta, buf) {
   workerInit = [meta, buf];
   try {
-    worker = new Worker(new URL('./fit-worker.js?v=17', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./fit-worker.js?v=18', import.meta.url), { type: 'module' });
   } catch {
     worker = null;
     return;
@@ -1386,7 +1399,7 @@ function startWorker(meta, buf) {
   });
   workerReady.catch(() => {});
   const copy = buf.slice(0); // la base del hilo principal queda intacta
-  worker.postMessage({ type: 'init', meta, buf: copy }, [copy]);
+  worker.postMessage({ type: 'init', meta, buf: copy, espejo: part.espejo }, [copy]);
 }
 // Cancelar: se termina el worker (corta el cálculo en seco) y se arranca uno nuevo.
 function cancelFit() {
@@ -1492,6 +1505,7 @@ const fname = () =>
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^A-Za-z0-9_-]+/g, '_')
     .replace(/^_+|_+$/g, '') || 'cliente';
+const nombreArchivo = () => `${PART_ID}_${fname()}`;
 
 // Descargas: en iPhone/iPad, hoja de compartir (Procreate, Archivos) en un 2.º toque; si no, descarga directa.
 let pendingFile = null,
@@ -1572,8 +1586,9 @@ async function dlUsdz(R) {
   } finally {
     L.free();
   }
-  const name = `brazo_${fname()}`,
-    bytes = K.makeUSDZ(base, R.P, name, png); // core limpia el nombre del prim
+  const name = nombreArchivo(),
+    prim = part.espejo ? name : `brazo_${fname()}`,
+    bytes = K.makeUSDZ(base, R.P, prim, png); // conserva el nombre interno del USDZ derecho
   dbg('__lastUSDZ', bytes);
   offerFile(bytes, `${name}.usdz`, 'model/vnd.usdz+zip');
   status(`USDZ listo (${(bytes.length / 1e6).toFixed(1)} MB). En el iPad: Archivos → abrir con Procreate.`);
@@ -1582,7 +1597,7 @@ async function dlObj(R) {
   status('Generando OBJ…');
   await tick();
   const L = exportLayers(),
-    name = `brazo_${fname()}`;
+    name = nombreArchivo();
   let png, capas;
   try {
     png = await basePNG(L);
@@ -1606,7 +1621,7 @@ async function dlObj(R) {
   status(`ZIP listo (${(z.length / 1e6).toFixed(1)} MB).`);
 }
 async function layerFiles(name, L) {
-  const out = { 'capas/LEEME_capas.txt': new TextEncoder().encode(LEEME_CAPAS) };
+  const out = { 'capas/LEEME_capas.txt': new TextEncoder().encode(`${part.nombre}\n\n${LEEME_CAPAS}`) };
   const png = async (key, c, tmp) => {
     try {
       out[key] = [await toPNG(c), { level: 0 }];
@@ -1624,7 +1639,7 @@ async function layerFiles(name, L) {
 async function dlCapas() {
   status('Generando capas…');
   await tick();
-  const name = `brazo_${fname()}`,
+  const name = nombreArchivo(),
     L = exportLayers();
   let f;
   try {
@@ -1730,9 +1745,11 @@ function set2D(on) {
   }
 }
 function init2D() {
+  $('lado2D').textContent = part.nombre;
   v2d = new View2D($('viewer'), {
     K,
     base,
+    partName: part.nombre,
     num: GUIDE_NUM,
     txt: GUIDE_TXT,
     members,
@@ -1778,7 +1795,7 @@ function init2D() {
     const c = v2d.exportCanvas(),
       w = c.width,
       h = c.height,
-      name = `${fname()}_2d_${v2d.mode === 'tex' ? 'textura' : 'siluetas'}.png`;
+      name = `${nombreArchivo()}_2d_${v2d.mode === 'tex' ? 'textura' : 'siluetas'}.png`;
     let bytes;
     try {
       bytes = await toPNG(c);
@@ -1804,9 +1821,8 @@ function init2D() {
   dbg('__pintor', () => (decalGL ? 'webgl2' : '2d'));
   // cámara mirando el brazo desde un lado (0 exterior, 90 delante) (para capturas y pruebas)
   dbg('__mirar', ang => {
-    const m = base.meta,
-      o = m.dir_outer || [-1, 0, 0],
-      f = (m.dir_back || [0, 0, -1]).map(v => -v),
+    const { outer: o, back } = K.armDirections(base.meta);
+    const f = back.map(v => -v),
       a = (ang * Math.PI) / 180,
       dist = camera.position.distanceTo(controls.target);
     const dir = new THREE.Vector3(...o.map((v, c) => Math.cos(a) * v + Math.sin(a) * f[c])).normalize();
@@ -2180,7 +2196,7 @@ function wireFoto() {
   // aviso al salir/recargar con recortes (no se guardan)
   // (Safari de escritorio necesita returnValue; Safari de iOS no avisa nunca: ahí está el aviso fijo #avisoRecortes)
   addEventListener('beforeunload', e => {
-    if (!decals.length || reloadingForUpdate) return;
+    if (!decals.length || reloadingForUpdate || cambiandoBrazo) return;
     e.preventDefault();
     e.returnValue = '';
   });
@@ -2305,7 +2321,11 @@ async function start() {
   $('dlCapas').onclick = exporting(dlCapas);
   $('shareBtn').onclick = shareNow;
   $('form').addEventListener('input', e => {
+    fichaEditada = true;
     if (MEDIDA_IDS().includes(e.target.id)) refreshExportable();
+  });
+  $('form').addEventListener('change', () => {
+    fichaEditada = true;
   });
   $('verGuias').onchange = () => paintTexture();
   $('btnGuias').onclick = () => {
@@ -2315,7 +2335,7 @@ async function start() {
   let meta, buf;
   try {
     [meta, buf] = await loadPart();
-    base = K.loadBase(meta, buf);
+    base = K.loadBase(meta, buf, part.espejo);
     buildMesh();
     buildGuides(base.V0);
   } catch (e) {
